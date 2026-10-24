@@ -32,8 +32,11 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QPlainTextEdit>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QResizeEvent>
+#include <QShowEvent>
 #include <QShortcut>
 #include <QStyleHints>
 #include <QUrl>
@@ -46,7 +49,30 @@ using hn::theme::Settings;
 namespace hn::app {
 
 namespace {
-std::optional<QString> textPrompt(QWidget *parent, const QString &title, const QString &label, const QString &initial) {
+class PromptLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+protected:
+    void showEvent(QShowEvent *event) override {
+        QLabel::showEvent(event);
+        fitText();
+    }
+    void resizeEvent(QResizeEvent *event) override {
+        QLabel::resizeEvent(event);
+        fitText();
+    }
+    void changeEvent(QEvent *event) override {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) fitText();
+    }
+private:
+    void fitText() {
+        if (isVisible() && wordWrap() && width() > 0) setMinimumHeight(qMax(0, heightForWidth(width())));
+    }
+};
+
+std::optional<QString> textPrompt(QWidget *parent, const QString &title, const QString &label, const QString &initial,
+                                 const QString &confirmation = {}, const QString &explanation = {}) {
     QDialog dialog(parent);
     dialog.setWindowTitle(title);
     dialog.setWindowIcon(ui::appIcon());
@@ -54,16 +80,23 @@ std::optional<QString> textPrompt(QWidget *parent, const QString &title, const Q
     dialog.resize(520, 240);
     auto *layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(20, 16, 20, 16);
-    auto *caption = new QLabel(label, &dialog);
+    auto *caption = new PromptLabel(label, &dialog);
     caption->setProperty("hnRole", "heading");
     caption->setWordWrap(true);
     auto *input = new QLineEdit(initial, &dialog);
     input->setAccessibleName(label);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setDefault(true);
+    if (!confirmation.isEmpty()) buttons->button(QDialogButtonBox::Ok)->setText(confirmation);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(caption);
+    if (!explanation.isEmpty()) {
+        auto *hint = new PromptLabel(explanation, &dialog);
+        hint->setTextFormat(Qt::PlainText);
+        hint->setWordWrap(true);
+        layout->addWidget(hint);
+    }
     layout->addWidget(input);
     layout->addWidget(buttons);
     input->setFocus();
@@ -718,6 +751,32 @@ QList<DirtyDoc> AppController::dirtyDocs() const {
 
 void AppController::populateNoteMenu(QMenu *menu, const QString &rel, bool withDelete) {
     NoteSession *s = session(rel);
+    if (s) {
+        auto *details = menu->addAction(tr("Note details…"));
+        const QPointer<QWidget> host(menu->parentWidget());
+        connect(details, &QAction::triggered, this, [this, rel, host] {
+            auto *current = session(rel);
+            if (!current) return;
+            QStringList tags;
+            for (const auto &tag : current->tags()) tags << "#" + tag;
+            QDialog dialog(host);
+            dialog.setWindowTitle(tr("Note details"));
+            dialog.setWindowIcon(ui::appIcon());
+            dialog.resize(520, 320);
+            auto *layout = new QVBoxLayout(&dialog);
+            auto *text = new QPlainTextEdit(&dialog);
+            text->setReadOnly(true);
+            text->setAccessibleName(tr("Note details"));
+            text->setPlainText(tr("Title: %1\n\nFile: %2\n\nTags: %3")
+                .arg(current->title(), current->rel(), tags.isEmpty() ? tr("None") : tags.join(' ')));
+            layout->addWidget(text);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            layout->addWidget(buttons);
+            text->setFocus();
+            dialog.exec();
+        });
+    }
     auto *colorAct = menu->addAction(tr("Color…"));
     connect(colorAct, &QAction::triggered, this, [this, rel] {
         const QPoint at = QCursor::pos();
@@ -775,7 +834,8 @@ QString AppController::duplicateNote(const QString &rel, QString *err) {
 }
 
 void AppController::promptRename(const QString &rel, QWidget *parent) {
-    const auto name = textPrompt(parent, tr("Rename note"), tr("File name"), QFileInfo(rel).completeBaseName());
+    const auto name = textPrompt(parent, tr("Rename file"), tr("File name (without .md)"), QFileInfo(rel).completeBaseName(),
+        tr("Rename file"), tr("This changes the Markdown filename. The note’s heading is unchanged; its displayed title can differ from the filename."));
     if (!name) return;
     QString err;
     if (!renameNoteWithLinks(rel, *name, LinkMode::Ask, &err) && !err.isEmpty()) emit errorOccurred(err);
@@ -796,8 +856,8 @@ void AppController::showNoteContextMenu(const QString &rel, const QPoint &global
     const bool open = session(rel) != nullptr;
     const bool inWindow = stickyOf(rel) != nullptr;
     if (!inSticky) {
-        connect(menu.addAction(ui::icon("visual"), tr("Open in organizer")), &QAction::triggered, this, [this, rel] { showOrganizer(true); openInOrganizer(rel); });
-        connect(menu.addAction(ui::icon("popout"), inWindow ? tr("Focus sticky window") : tr("Open in sticky window")), &QAction::triggered, this, [this, rel] { openSticky(rel, true); });
+        connect(menu.addAction(ui::icon("visual"), tr("Open in Organizer")), &QAction::triggered, this, [this, rel] { showOrganizer(true); openInOrganizer(rel); });
+        connect(menu.addAction(ui::icon("popout"), inWindow ? tr("Show sticky window") : tr("Open in sticky window")), &QAction::triggered, this, [this, rel] { openSticky(rel, true); });
         menu.addSeparator();
     }
     connect(menu.addAction(ui::icon("more"), tr("Rename…\tF2")), &QAction::triggered, this, [this, rel, parent] { promptRename(rel, parent); });
@@ -814,7 +874,7 @@ void AppController::showNoteContextMenu(const QString &rel, const QPoint &global
     });
     menu.addSeparator();
     if (inSticky) {
-        connect(menu.addAction(ui::icon("popin"), tr("Pop in to organizer")), &QAction::triggered, this, [this, rel] { popIn(rel); });
+        connect(menu.addAction(ui::icon("popin"), tr("Move to Organizer")), &QAction::triggered, this, [this, rel] { popIn(rel); });
         connect(menu.addAction(tr("Close note")), &QAction::triggered, this, [this, rel] { closeNote(rel); });
     } else if (open) {
         connect(menu.addAction(tr("Close note")), &QAction::triggered, this, [this, rel] { closeNote(rel); });

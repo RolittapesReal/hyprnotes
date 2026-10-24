@@ -67,17 +67,37 @@ StickyWindow::StickyWindow(AppController *c, NoteSession *s)
     m_format->setToolTip(tr("Show formatting toolbar"));
     m_format->setCheckable(true);
     m_format->installEventFilter(this);
-    m_popIn = new ui::IconButton("popin", tr("Pop in to organizer"), m_header, kHeader);
+    m_popIn = new ui::IconButton("popin", tr("Move to Organizer"), m_header, kHeader);
     m_close = new ui::IconButton("close", tr("Close note"), m_header, kHeader);
+    m_windowActions = new ui::IconButton("more", tr("Window actions"), m_header, kHeader);
+    m_windowActions->setObjectName("hnStickyWindowActions");
+    auto *windowMenu = new QMenu(m_windowActions);
+    connect(windowMenu->addAction(tr("Move to Organizer")), &QAction::triggered, this, [this] { m_c->popIn(m_session->rel()); });
+    auto *pin = windowMenu->addAction(tr("Show on all workspaces"));
+    pin->setCheckable(true);
+    connect(windowMenu, &QMenu::aboutToShow, this, [this, pin] { pin->setChecked(m_mode == WorkspaceMode::AllWorkspaces); });
+    connect(pin, &QAction::triggered, this, [this](bool on) {
+        m_c->setWorkspaceMode(m_session->rel(), on ? WorkspaceMode::AllWorkspaces : WorkspaceMode::ThisWorkspace);
+    });
+    m_panelsAction = windowMenu->addAction(tr("Plugin panels"));
+    connect(m_panelsAction, &QAction::triggered, this, [this] { openPanels(); });
+    connect(m_windowActions, &QAbstractButton::clicked, this, [this, windowMenu] {
+        windowMenu->popup(m_windowActions->mapToGlobal(QPoint(0, m_windowActions->height())));
+    });
     h->addWidget(m_header->title, 1);
     h->addWidget(m_chip);
     h->addSpacing(4);
     h->addWidget(m_format);
+    h->addSpacing(4); // editing tools and window actions form separate groups
     h->addWidget(m_popIn);
+    h->addWidget(m_windowActions);
     h->addWidget(m_close);
+    m_windowActions->hide();
     root->addWidget(m_header);
 
     m_slot = new QWidget(this);
+    // At the minimum height, let the editor yield space to scrollable recovery controls.
+    m_slot->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
     m_slotLay = new QVBoxLayout(m_slot);
     m_slotLay->setContentsMargins(0, 0, 0, 0);
     root->addWidget(m_slot, 1);
@@ -105,6 +125,7 @@ StickyWindow::StickyWindow(AppController *c, NoteSession *s)
     connect(c, &AppController::themeChanged, this, [this] {
         refreshTitle();
         updateChip();
+        updateHeaderLayout();
         for (auto *w : findChildren<QWidget *>()) w->update();
         update();
     });
@@ -113,9 +134,14 @@ StickyWindow::StickyWindow(AppController *c, NoteSession *s)
     refreshTitle();
     m_status->setSession(s);
     attach();
+    updateHeaderLayout();
     c->bindShortcuts(this, [this] { return m_session; });
     auto *help = new QShortcut(QKeySequence(Qt::Key_F1), this);
     connect(help, &QShortcut::activated, this, [this] { m_c->showShortcuts(this); });
+    auto *context = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F10), this);
+    connect(context, &QShortcut::activated, this, [this] {
+        m_c->showNoteContextMenu(m_session->rel(), m_header->mapToGlobal(QPoint(8, m_header->height())), this, true);
+    });
 }
 
 StickyWindow::~StickyWindow() { detach(); }
@@ -125,7 +151,6 @@ void StickyWindow::syncPanels() {
     const bool has = m_c->plugins().hasPanels();
     if (has && !m_panels) {
         m_panels = new DockToggle(m_header);
-        m_panels->setFixedSize(kHeader, kHeader);
         m_panels->setCheckable(false);
         static_cast<QHBoxLayout *>(m_header->layout())->insertWidget(2, m_panels);   // before the workspace chip... after the title
         connect(m_panels, &QAbstractButton::clicked, this, [this] { if (m_popup) m_popup->close(); else openPanels(); });
@@ -134,6 +159,8 @@ void StickyWindow::syncPanels() {
         delete m_panels;
         m_panels = nullptr;
     }
+    m_panelsAction->setVisible(has);
+    updateHeaderLayout();
 }
 
 PanelDock *StickyWindow::openPanels() {
@@ -143,10 +170,10 @@ PanelDock *StickyWindow::openPanels() {
     d->setAttribute(Qt::WA_DeleteOnClose);
     const QRect bounds = screen()->availableGeometry();
     d->setFixedSize(qMin(bounds.width(), qBound(int(PanelDock::kMinW), width() - 2 * kEdge, 360)),
-                    qMin(bounds.height(), qMax(200, height() - kHeader - 2 * kEdge)));
+                    qMin(bounds.height(), qMax(200, height() - m_header->height() - 2 * kEdge)));
     d->setSession(m_session.data());
     connect(d, &PanelDock::closeRequested, d, &QWidget::close);
-    const QPoint desired = mapToGlobal(QPoint(width() - kEdge - d->width(), kEdge + kHeader));
+    const QPoint desired = mapToGlobal(QPoint(width() - kEdge - d->width(), kEdge + m_header->height()));
     d->move(qBound(bounds.left(), desired.x(), bounds.right() - d->width() + 1),
             qBound(bounds.top(), desired.y(), bounds.bottom() - d->height() + 1));
     d->show();
@@ -219,19 +246,33 @@ void StickyWindow::setWorkspaceMode(WorkspaceMode m) {
 
 void StickyWindow::updateChip() {
     const bool all = m_mode == WorkspaceMode::AllWorkspaces;
-    const bool wide = width() >= 390;
-    m_chip->setText(all ? tr("Pinned") : (wide ? tr("This workspace") : tr("Here")));
+    m_chip->setText(all ? tr("Pinned") : tr("This workspace"));
     m_chip->setToolTip(all ? tr("Shown on all workspaces (pinned). Click for this workspace only.") : tr("Shown on this workspace only. Click to show on all workspaces."));
     m_chip->setAccessibleName(m_chip->toolTip());
     m_chip->setFixedSize(m_chip->sizeHint());
-    m_chip->setFont(ui::labelFont(10));
+    m_chip->setFont(ui::chromeLabelFont(10));
+    updateHeaderLayout();
+}
+
+void StickyWindow::updateHeaderLayout() {
+    if (!m_header || !m_windowActions) return;
+    const int side = qMax(m_format->height(), qMax(m_popIn->height(), m_close->height()));
+    m_header->setFixedHeight(qMax(kHeader, qMax(side, QFontMetrics(ui::chromeFont(13, QFont::Bold)).height() + 8)));
+    const int required = 8 + 48 + m_chip->sizeHint().width() + 8 + m_format->width() + m_popIn->width() + m_close->width()
+        + (m_panels ? m_panels->width() : 0);
+    const bool compact = required > width() - 2 * kEdge;
+    m_chip->setVisible(!compact);
+    m_popIn->setVisible(!compact);
+    if (m_panels) m_panels->setVisible(!compact);
+    m_windowActions->setVisible(compact);
+    if (auto *layout = m_header->layout()) { layout->invalidate(); layout->activate(); }
 }
 
 void StickyWindow::refreshTitle() {
     if (!m_session || !m_header || !m_header->title) return;
     const QString t = m_session->title();
     m_header->title->setText(t.isEmpty() ? tr("Untitled") : t);
-    m_header->title->setTextFont(ui::uiFont(13, QFont::Bold));
+    m_header->title->setTextFont(ui::chromeFont(13, QFont::Bold));
     m_header->title->setColor(isActiveWindow() ? ui::theme().text : ui::theme().muted);
     if (m_titled) setWindowTitle(m_header->title->text());   // only after the initial identity title was mapped
 }

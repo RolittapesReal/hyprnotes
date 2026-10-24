@@ -29,11 +29,21 @@ using namespace hn::core;
 
 namespace hn::app {
 
+namespace {
+void reserveSearchClearButtonSpace(QLineEdit *search, const ui::IconButton *clearButton) {
+    constexpr int edgeInset = 4;
+    constexpr int textGap = 4;
+    const QMargins margins = search->textMargins();
+    const int right = clearButton->width() + edgeInset + textGap;
+    if (margins.right() != right)
+        search->setTextMargins(margins.left(), margins.top(), right, margins.bottom());
+}
+} // namespace
+
 // 72 px pane header: title, folder + hairline tag chips (click a chip to filter), colour swatch, pop-out and more.
 class PaneHeader : public QWidget {
 public:
     friend class hn::app::OrganizerWindow;
-    static constexpr int kRight = 136;
     ui::ElidedLabel *title;
     QWidget *pop = nullptr, *more = nullptr, *toggle = nullptr;
     int color = 0;
@@ -42,11 +52,24 @@ public:
     std::function<void(const QString &)> onTag;
     std::function<void(const QPoint &)> onColor;
     explicit PaneHeader(QWidget *p) : QWidget(p) {
-        setFixedHeight(72);
         setMouseTracking(true);
         title = new ui::ElidedLabel(this);
+        connect(ui::themeNotifier(), &ui::ThemeNotifier::changed, this, [this] { relayout(); update(); });
+        relayout();
     }
-    QRect swatchRect() const { return QRect(width() - 116, 26, 20, 20); }
+    int titleHeight() const { return qMax(28, QFontMetrics(ui::chromeFont(20, QFont::Bold)).height()); }
+    int metaY() const { return 12 + titleHeight() + 4; }
+    int metaHeight() const { return qMax(18, QFontMetrics(ui::chromeFont(11)).height() + 4); }
+    int actionsLeft() const {
+        int space = 12 + (more ? more->width() : 32) + 4 + (pop ? pop->width() : 32) + 16 + ui::chromePx(20) + 20;
+        if (toggle && toggle->isVisibleTo(this)) space += toggle->width() + 4;
+        return width() - space;
+    }
+    QRect swatchRect() const {
+        const int side = ui::chromePx(20);
+        const int right = width() - 12 - (more ? more->width() : 32) - 4 - (pop ? pop->width() : 32) - 16;
+        return QRect(right - side, (height() - side) / 2, side, side);
+    }
 protected:
     bool event(QEvent *e) override {
         if (e->type() == QEvent::ToolTip && swatchRect().contains(static_cast<QHelpEvent *>(e)->pos())) {
@@ -57,10 +80,14 @@ protected:
     }
     void resizeEvent(QResizeEvent *) override { relayout(); }
     void relayout() {
-        title->setGeometry(16, 12, width() - 16 - kRight - (toggle && toggle->isVisibleTo(this) ? 36 : 0), 28);
-        if (toggle) toggle->move(width() - 152, 20);
-        if (pop) pop->move(width() - 80, 20);
-        if (more) more->move(width() - 44, 20);
+        setFixedHeight(qMax(72, metaY() + metaHeight() + 10));
+        title->setTextFont(ui::chromeFont(20, QFont::Bold));
+        title->setGeometry(16, 12, qMax(0, actionsLeft() - 16), titleHeight());
+        int right = width() - 12;
+        for (QWidget *button : {more, pop}) if (button) {
+            right -= button->width(); button->move(right, (height() - button->height()) / 2); right -= 4;
+        }
+        if (toggle) toggle->move(actionsLeft() + 4, (height() - toggle->height()) / 2);
     }
     void mouseMoveEvent(QMouseEvent *e) override {
         int h = -1;
@@ -90,20 +117,20 @@ protected:
         p.setPen(QPen(lightSwatch ? QColor(Qt::black) : QColor(Qt::white), 1.5, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
         p.drawPolyline(QPolygon{QPoint(sw.center().x() - 3, sw.center().y() - 1), QPoint(sw.center().x(), sw.center().y() + 2), QPoint(sw.center().x() + 4, sw.center().y() - 1)});
         int x = 16;
-        const int right = width() - kRight;
+        const int right = actionsLeft();
         if (!folder.isEmpty()) {
-            p.setFont(ui::labelFont(10));
+            p.setFont(ui::chromeLabelFont(10));
             p.setPen(t.muted);
             const QString f = p.fontMetrics().elidedText(folder, Qt::ElideRight, qMax(0, right - x));
-            p.drawText(QRect(x, 44, right - x, 18), Qt::AlignVCenter | Qt::AlignLeft, f);
+            p.drawText(QRect(x, metaY(), qMax(0, right - x), metaHeight()), Qt::AlignVCenter | Qt::AlignLeft, f);
             x += p.fontMetrics().horizontalAdvance(f) + 12;
         }
         m_hits.clear();
-        if (!tags.isEmpty()) m_hits = ui::paintTagChips(&p, QRect(x, 44, qMax(0, right - x), 18), tags, m_hover);
+        if (!tags.isEmpty()) m_hits = ui::paintTagChips(&p, QRect(x, metaY(), qMax(0, right - x), metaHeight()), tags, m_hover);
         else if (folder.isEmpty()) {
-            p.setFont(ui::uiFont(12));
+            p.setFont(ui::chromeFont(12));
             p.setPen(t.muted);
-            p.drawText(QRect(x, 44, right - x, 18), Qt::AlignVCenter | Qt::AlignLeft, p.fontMetrics().elidedText(fallback, Qt::ElideRight, qMax(0, right - x)));
+            p.drawText(QRect(x, metaY(), qMax(0, right - x), metaHeight()), Qt::AlignVCenter | Qt::AlignLeft, p.fontMetrics().elidedText(fallback, Qt::ElideRight, qMax(0, right - x)));
         }
     }
 private:
@@ -156,6 +183,8 @@ OrganizerWindow::OrganizerWindow(AppController *c) : QWidget(nullptr, Qt::Window
     mark->setPixmap(ui::appIcon().pixmap(QSize(20, 20), devicePixelRatioF()));
     auto *name = new QLabel(tr("HYPRNOTES"), brand);
     name->setObjectName("hnBrandName");
+    name->setMinimumWidth(0);
+    name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_settingsBtn = new ui::IconButton("more", tr("Settings and quit"), brand, 28);
     bl->addWidget(mark);
     bl->addSpacing(8);
@@ -199,6 +228,7 @@ OrganizerWindow::OrganizerWindow(AppController *c) : QWidget(nullptr, Qt::Window
     m_searchIcon->setGeometry(8, 8, 16, 16);
     m_searchIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_clearBtn = new ui::IconButton("close", tr("Clear search"), m_search, 24);
+    reserveSearchClearButtonSpace(m_search, m_clearBtn);
     m_search->installEventFilter(this);
     m_clearBtn->hide();
     connect(m_clearBtn, &QAbstractButton::clicked, m_search, &QLineEdit::clear);
@@ -383,7 +413,7 @@ void OrganizerWindow::allocateColumns(int dockWidth) {
         m_dock->setFixedWidth(qBound(int(PanelDock::kMinW), preferred, maximum));
     }
     const int available = width() - (dockVisible() ? m_dock->width() + 1 : 0) - 2;
-    m_compactRail = available < 640;
+    m_compactRail = available < qMax(640, ui::chromePx(480));
     m_railToggle->setVisible(m_compactRail);
     m_railToggle->setChecked(m_compactRail && m_railOpen);
     m_railCol->setVisible(!m_compactRail || m_railOpen);
@@ -494,6 +524,7 @@ OrganizerWindow::~OrganizerWindow() { detachSession(); }
 
 bool OrganizerWindow::eventFilter(QObject *o, QEvent *e) {
     if (o == m_search && e->type() == QEvent::Resize) {
+        reserveSearchClearButtonSpace(m_search, m_clearBtn);
         m_clearBtn->move(qMax(0, m_search->width() - m_clearBtn->width() - 4), (m_search->height() - m_clearBtn->height()) / 2);
         m_searchIcon->move(8, (m_search->height() - 16) / 2);
     }
@@ -529,8 +560,19 @@ void OrganizerWindow::restyle() {
     for (auto *w : findChildren<QWidget *>("hnBrand")) w->setStyleSheet(QString("QWidget#hnBrand { border-bottom: 1px solid %1; }").arg(t.border.name()));
     for (auto *w : findChildren<QWidget *>("hnHeadLine")) w->setStyleSheet(QString("QWidget#hnHeadLine { border-bottom: 1px solid %1; }").arg(t.border.name()));
     for (auto *l : findChildren<QWidget *>("hnVLine")) l->setStyleSheet(QString("background: %1;").arg(t.border.name()));
-    if (auto *n = findChild<QLabel *>("hnBrandName")) { n->setFont(ui::labelFont(11)); n->setStyleSheet("background: transparent;"); }
-    m_search->setFont(ui::uiFont(13));
+    if (auto *n = findChild<QLabel *>("hnBrandName")) { n->setFont(ui::chromeLabelFont(11)); n->setStyleSheet("background: transparent;"); }
+    m_search->setFont(ui::chromeFont(13));
+    m_search->setFixedHeight(qMax(32, m_search->fontMetrics().height() + 12));
+    reserveSearchClearButtonSpace(m_search, m_clearBtn);
+    m_count->setTextFont(ui::chromeLabelFont(10));
+    const int countHeight = qMax(24, QFontMetrics(ui::chromeLabelFont(10)).height() + 8);
+    m_count->setFixedHeight(countHeight);
+    if (m_count->parentWidget()) m_count->parentWidget()->setFixedHeight(countHeight);
+    m_newBtn->setFixedHeight(qMax(40, QFontMetrics(ui::chromeFont(14, QFont::Bold)).height() + 16));
+    m_header->relayout();
+    for (auto *brand : findChildren<QWidget *>("hnBrand")) brand->setFixedHeight(m_header->height());
+    m_list->doItemsLayout(); m_rail->doItemsLayout();
+    allocateColumns();
 }
 
 void OrganizerWindow::present(bool focus) {
@@ -643,7 +685,7 @@ void OrganizerWindow::onPage(const SearchPage &page0) {
     if (append) m_model->appendRows(rows, page.hasMore); else m_model->setRows(rows, page.hasMore);
     m_model->fetchFinished();
     const int n = m_model->rowCount();
-    m_count->setTextFont(ui::labelFont(10));
+    m_count->setTextFont(ui::chromeLabelFont(10));
     m_count->setColor(ui::theme().muted);
     m_count->setText(m_model->truncated() ? tr("%1+ NOTES").arg(n) : (n == 1 ? tr("1 NOTE") : tr("%1 NOTES").arg(n)));
     m_total = n;
@@ -700,7 +742,7 @@ void OrganizerWindow::updateStacks() {
     if (m_session) m_editorStack->setCurrentWidget(m_pane);
     else if (!m_elsewhere.isEmpty() && m_c->stickyOf(m_elsewhere)) {
         m_elsewherePanel->setContent(ui::Art::Stickies, tr("Open in a sticky window"), tr("“%1” is being edited in its own window, so there is only ever one editor for it.")
-                                         .arg(QFileInfo(m_elsewhere).completeBaseName()), tr("Show sticky window"), tr("Pop in here"));
+                                         .arg(QFileInfo(m_elsewhere).completeBaseName()), tr("Show sticky window"), tr("Move to Organizer"));
         m_editorStack->setCurrentWidget(m_elsewherePanel);
     } else {
         if (m_total == 0 && !searching) m_editorEmpty->setContent(ui::Art::Note, tr("Write something worth keeping"), tr("One note, one Markdown file. Format with the toolbar or type Markdown."));
@@ -760,7 +802,7 @@ void OrganizerWindow::updateHeader() {
     if (!m_session) return;
     const QString t = m_session->title().isEmpty() ? tr("Untitled") : m_session->title();
     m_header->title->setText(t);
-    m_header->title->setTextFont(ui::uiFont(20, QFont::Bold));
+    m_header->title->setTextFont(ui::chromeFont(20, QFont::Bold));
     m_header->folder = m_session->folder();
     m_header->tags = m_session->tags();
     m_header->fallback = QFileInfo(m_session->rel()).fileName();

@@ -8,6 +8,7 @@
 #include <QWidget>
 
 class QVBoxLayout;
+class QAction;
 
 namespace hn::app {
 
@@ -58,6 +59,7 @@ protected:
 private:
     Qt::Edges edgesAt(const QPoint &p) const;
     void updateChip();
+    void updateHeaderLayout();
     AppController *m_c;
     QPointer<NoteSession> m_session;
     hn::platform::WindowIdentity m_id;
@@ -66,8 +68,9 @@ private:
     QWidget *m_slot, *m_toolbarHost;
     QVBoxLayout *m_slotLay, *m_toolbarLay;
     StatusStrip *m_status;
-    ui::IconButton *m_format, *m_popIn, *m_close;
+    ui::IconButton *m_format, *m_popIn, *m_close, *m_windowActions;
     ui::ChipButton *m_chip;
+    QAction *m_panelsAction = nullptr;
     ui::FadeOverlay *m_fade;
     void syncPanels();
     DockToggle *m_panels = nullptr;

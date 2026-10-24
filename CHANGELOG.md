@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.3.0 — 2026-10-24
+
+- Scale note lists, navigation, editor toolbars and window controls with the text-size preference. Larger glyphs get larger rows and buttons; narrow toolbars put remaining actions in More.
+- Use a Settings page selector when the tabs do not fit. All five pages remain available at the supported minimum window size, and Home followed by Return or Enter stays in page navigation.
+- Use “Move to Organizer” for transferring a sticky back into the main window. The workspace chip says “This workspace”; compact stickies put window and plugin-panel actions in a menu.
+- Add read-only Note details with the full title, file path and every tag. In a sticky, Shift+F10 opens the note menu for keyboard access.
+- Explain that Rename file changes the Markdown filename and leaves the heading alone. The confirmation button now says “Rename file”.
+
+The bounded UI changes and scoped live acceptance are complete in the local checkout. The public 0.3.0 tag and signed package have not been published.
+
 ## 0.2.2 — in preparation
 
 - Restore the coloured fills in the note-colour picker.

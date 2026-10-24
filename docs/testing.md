@@ -2,6 +2,34 @@
 
 **Status note (2026-10-22):** The scoped Part A functional closeout is complete. It covers Markdown list save/reopen behavior, Organizer pagination during index sync, focused regressions, and a bounded allocator replay. The broader hardening qualification is still deferred. Recorded performance and memory budget failures remain failures; the smaller closeout scope did not change them.
 
+## 0.3.0 release checks — October 24
+
+The version update rebuilt the app and six affected test executables. The Settings suite, CLI suite and four selected plugin version/startup cases passed 34 QtTest entries, with none failed or skipped. Each run used private application directories. The initial sandboxed CLI run failed two local-socket cases; the complete suite then passed with local socket access. No assertions were relaxed.
+
+The local Arch package is `hyprnotes-0.3.0-1-x86_64.pkg.tar.zst`. All 41 package checks passed, including installed files, ownership, modes, desktop entries, icons, dependencies and build-path leaks. Its packaged executable reports `hyprnotes 0.3.0`. The previous package and internal audit evidence were preserved. System installation is verified as 0.3.0-1: all 98 package files passed the installed integrity check, and the executable matches the validated package. The public tag and signed release have not been published. This was a focused release check, not a new full-suite or sanitizer campaign.
+
+## 0.3 live follow-up
+
+The first independent desktop pass found failures in workspace pinning, transfer to Organizer, sticky keyboard access to Note details, and Settings Home/Return navigation. It also found a clipped rename explanation at 32 px. The offscreen results below did not establish that these live workflows worked.
+
+The rename explanation now reserves enough height for its wrapped text. A failing geometry regression passed after the correction. The development launcher also used compositor socket paths longer than Linux permits; its shortened private runtime alias now reaches both compositor endpoints. The restarted candidate is on workspace 4 with unchanged sample-note hashes. This confirms endpoint connectivity, not a successful live pin or transfer.
+
+The follow-up controller, Settings and dialog suites, plus three selected accessibility cases, passed 68 QtTest entries with none failed or skipped. Keyboard regressions now send input through the focused Qt window rather than directly to a menu or editor widget. They pass offscreen. A native Wayland attempt failed because the synthetic input lacked the compositor serial needed to grab a popup; it remains inconclusive. The audit's per-key virtual-keyboard lifecycle is a possible confound, not a demonstrated explanation for the live failures.
+
+The independent revision-2 retest passed rename layout, compositor pin/unpin state, transfer to Organizer and read-only Note details reached through the sticky keyboard menu. It used a persistent keyboard and kept all preview interaction on workspace 4. Cross-workspace visibility was not tested under that constraint. Sample files matched their preflight hashes afterward.
+
+Revision 3 failed the independent live retest in all four combinations: Appearance or Keys followed by Home and Return or keypad Enter. Each opened Import theme; the auditor cancelled without choosing a file. Ordinary Return still activated the focused Close button. Dark and default text size were restored, preview windows stayed on workspace 4, and sample hashes matched. The 27 passing offscreen entries did not establish live acceptance. The popup-only guard tested a different state: the supplied screenshots show a focused selector without an open dropdown. The closed-selector regression reproduced Import opening in all four combinations. Revision 4 consumes Return/Enter while that visible selector is focused, without changing ordinary button activation. The Settings suite passed 14 entries, selected accessibility checks passed 4, and the transition suite passed 10, with none failed or skipped. Source review found no actionable issue. The independent revision-4 live retest passed all four closed-selector combinations and ordinary Return activation of the focused Close button. The auditor restored Dark and default text size, kept preview windows on workspace 4, returned focus to workspace 3, and confirmed unchanged sample hashes. This closes the reported live failures for the bounded UI audit scope. Those live tests preceded the release preparation recorded above. No installation or Git operation was performed during the live tests.
+
+## 0.3 development checks before the live pass
+
+The October 23 native Release build passed the focused UI audit checks: 197 QtTest entries passed, none failed or skipped, across eleven executables. The count includes setup and cleanup entries. Nine executables ran in full: controller, layout, panel geometry, Settings polish, editor toolbar, app UI, dialog polish, motion polish and theme polish. Four selected accessibility cases and two rename/link cases completed the run.
+
+Coverage includes live text-size changes and reset, compact Settings page selection by pointer and keyboard, toolbar overflow, full note details reached through Shift+F10, filename/heading behavior after rename and cancel, and existing link-update choices. Recovery buttons were checked at narrow sticky sizes, including 32 px text. Panel controls were checked as panels appeared and disappeared.
+
+Isolated offscreen screenshots cover Organizer at 720×480 and stickies at 260×180 with 8, 14 and 32 px text in light and dark themes. Settings captures cover all five pages at 520×460 with 32 px text and the restored tabs after resetting at normal width. Screenshot inspection caught a selector-height/layout issue that property-only tests missed; a strengthened regression and new captures passed after correction. Review findings about search margins, optional panel controls and keyboard disclosure were also corrected and checked.
+
+Every run used private HOME, XDG, Hyprnotes and temporary/runtime directories. This is native Qt offscreen evidence, not a fresh check of the running Hyprland app. The later live follow-ups above complete desktop acceptance for the scoped audit fixes. These development runs used version 0.2.2; the subsequent 0.3.0 release checks are recorded above. The full suite, sanitizers and historical performance budgets were not rerun.
+
 ## 0.2.2 UI update
 
 The October 22 native Release build reports `hyprnotes 0.2.2`. Selected checks across eight UI test executables passed, covering swatch fills, tooltips, note and settings transitions, sticky layout, filter clearing, the shared tray icon and Keys navigation. Five CLI/plugin executables also passed their selected version and binding checks. These runs recorded 79 QtTest entries passed, none failed or skipped; that count includes each executable’s setup and cleanup entries.

@@ -59,6 +59,8 @@ Running it again talks to the instance that is already open. The tray icon appea
 
 Press **F1** to open Settings → Keys. It lists app and plugin bindings, fixed shortcuts and Markdown typing tips. With the organizer’s note list or sidebar focused, **?** also opens Keys. Enable **Reduce motion** in Appearance to turn off transitions.
 
+Version 0.3.0 extends text-size scaling to note rows, navigation and controls. Narrow Settings windows use a page selector when the tabs do not fit. **Note details…** in the note menu shows the full title, file path and tags; press **Shift+F10** in a sticky to reach that menu with the keyboard. **Rename file** changes the filename, leaving the note’s heading unchanged. The public 0.3.0 tag and signed package are not published yet; build from source to use this version. See the [roadmap](docs/roadmap-to-1.0.md) for what follows.
+
 The tray uses the same red-and-white app icon in light and dark mode. When a search has no matches, **Clear filters** returns to the full note list.
 
 Settings live in `~/.config/hyprnotes/`, see [docs/theme-reference.md](docs/theme-reference.md).
@@ -83,7 +85,7 @@ ctest --test-dir build
 
 ## Status
 
-Version 0.2.2, release in preparation. See the [release notes](CHANGELOG.md). The 0.2.2 update fixes note-colour swatches, matches tooltips to the menus, and adds short transitions between notes and settings pages. Sticky windows have roomier controls, and F1 opens Settings → Keys. Broader hardening qualification is deferred.
+Version 0.3.0. See the [release notes](CHANGELOG.md). The 0.2.2 baseline fixes note-colour swatches, matches tooltips to the menus, and adds short transitions between notes and settings pages. Sticky windows have roomier controls, and F1 opens Settings → Keys. Broader hardening qualification is deferred.
 
 Before the 0.2.1 version update, the full Release suite passed 88/88 and the matching ASan/LSan/UBSan run passed 87/88, with one unchanged load-time assertion failing and no sanitizer diagnostics. The final focused regression run passed all three targets. Numeric performance and memory failures remain recorded; reducing scope did not turn them into passes. Compositor checks come from one Arch/Hyprland setup and do not establish compatibility across machines. See the [testing notes](docs/testing.md) for evidence and limits, and the [live-test recipe](tests/live/README.md) for isolated compositor checks.
 

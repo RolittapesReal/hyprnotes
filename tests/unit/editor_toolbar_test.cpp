@@ -139,6 +139,89 @@ private slots:
         QVERIFY(f.btn("bold")->toolTip().contains(QStringLiteral("Ctrl+B")));
         QCOMPARE(f.btn("bold")->accessibleName(), QStringLiteral("Bold"));
     }
+    void toolbarMetricsTrackThemeAndReset()
+    {
+        TbFx f;
+        const auto baseline = hn::theme::Theme();
+        const QRect baselineBold = f.btn("bold")->geometry();
+        const QSize baselineIcon = f.btn("bold")->iconSize();
+        const QSize baselineGlyph = f.btn("bold")->icon().actualSize(QSize(128, 128));
+        const int baselineFont = f.tb->font().pixelSize();
+        const int baselineHeight = f.tb->height();
+
+        auto large = baseline;
+        large.baseSize = 32;
+        f.host.hide();
+        f.tb->setTheme(large);
+        f.host.show();
+        (void)QTest::qWaitForWindowExposed(&f.host);
+        QCoreApplication::processEvents();
+        QVERIFY(f.btn("bold")->iconSize().width() > baselineIcon.width());
+        const QSize largeGlyph = f.btn("bold")->icon().actualSize(QSize(128, 128));
+        QVERIFY(largeGlyph.width() > baselineGlyph.width());
+        QCOMPARE(f.tb->font().pixelSize(), 32);
+        QVERIFY(f.btn("bold")->width() > baselineBold.width());
+        QVERIFY(f.tb->height() > baselineHeight);
+        for (auto *button : f.tb->findChildren<QToolButton *>())
+            QVERIFY2(f.tb->rect().contains(button->geometry()), qPrintable(button->objectName()));
+
+        f.tb->setTheme(baseline);
+        QCOMPARE(f.btn("bold")->iconSize(), baselineIcon);
+        QCOMPARE(f.btn("bold")->icon().actualSize(QSize(128, 128)), baselineGlyph);
+        QCOMPARE(f.tb->font().pixelSize(), baselineFont);
+        QCOMPARE(f.btn("bold")->geometry().size(), baselineBold.size());
+        QCOMPARE(f.tb->height(), baselineHeight);
+    }
+    void narrowToolbarKeepsEveryActionReachable()
+    {
+        TbFx f;
+        f.lay->removeWidget(f.tb);
+        f.tb->setParent(&f.host);
+        f.tb->setGeometry(0, 0, 72, f.tb->height());
+        QCoreApplication::processEvents();
+        auto *more = f.btn("more");
+        QVERIFY(more->isVisible());
+        QVERIFY(f.tb->rect().contains(more->geometry()));
+        const QStringList reachable = {
+            QStringLiteral("Bold"), QStringLiteral("Italic"), QStringLiteral("Text style"),
+            QStringLiteral("Bulleted list"), QStringLiteral("Numbered list"),
+            QStringLiteral("Checklist"), QStringLiteral("Link")};
+        for (const QString &label : reachable) {
+            bool found = false;
+            for (QAction *action : f.tb->moreMenu()->actions())
+                if (action->text() == label || (label == QStringLiteral("Text style") && action->menu())) {
+                    found = action->isVisible();
+                }
+            QVERIFY2(found, qPrintable(label));
+        }
+        for (auto *button : f.tb->findChildren<QToolButton *>())
+            if (button->isVisible()) QVERIFY2(f.tb->rect().contains(button->geometry()), qPrintable(button->objectName()));
+
+        auto large = hn::theme::Theme();
+        large.baseSize = 32;
+        f.tb->setTheme(large);
+        f.tb->setGeometry(0, 0, 260, f.tb->height());
+        QCoreApplication::processEvents();
+        QVERIFY(f.tb->rect().contains(more->geometry()));
+        QVERIFY(!f.btn("style")->isVisible());  // large text reserves More; style stays available inside it
+        const QList<QPair<QString, QString>> controls = {
+            {QStringLiteral("bold"), QStringLiteral("Bold")},
+            {QStringLiteral("italic"), QStringLiteral("Italic")},
+            {QStringLiteral("style"), QStringLiteral("Text style")},
+            {QStringLiteral("bullet"), QStringLiteral("Bulleted list")},
+            {QStringLiteral("numbered"), QStringLiteral("Numbered list")},
+            {QStringLiteral("checklist"), QStringLiteral("Checklist")},
+            {QStringLiteral("link"), QStringLiteral("Link")}};
+        for (const auto &entry : controls) {
+            auto *button = f.btn(entry.first.toLatin1().constData());
+            bool inMenu = false;
+            for (QAction *action : f.tb->moreMenu()->actions())
+                if (action->text() == entry.second || (entry.second == QStringLiteral("Text style") && action->menu()))
+                    inMenu = action->isVisible();
+            QVERIFY2(button->isVisible() || inMenu, qPrintable(entry.first));
+            if (button->isVisible()) QVERIFY2(f.tb->rect().contains(button->geometry()), qPrintable(entry.first));
+        }
+    }
     void themeAppliesWithoutMarkupInMarkdown()
     {
         TbFx f;

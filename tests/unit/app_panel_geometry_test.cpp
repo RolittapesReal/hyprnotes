@@ -13,6 +13,41 @@ namespace ui = hn::app::ui;
 class AppPanelGeometryTest : public QObject {
     Q_OBJECT
 private slots:
+    void stickyHeaderAdaptsWhenPanelsAppear_data() {
+        QTest::addColumn<int>("fontSize"); QTest::addColumn<int>("width");
+        QTest::newRow("normal") << 14 << 300;
+        QTest::newRow("large") << 32 << 480;
+    }
+    void stickyHeaderAdaptsWhenPanelsAppear() {
+        QFETCH(int, fontSize); QFETCH(int, width);
+        Lib lib; lib.write("a.md", "# A descriptive panel note\n\nText\n");
+        AppController c(lib.opts());
+        auto settings = c.settings(); settings.fontSize = fontSize;
+        c.applySettings(settings, c.prefs()); c.openSticky("a.md");
+        auto *window = c.stickyOf("a.md"); window->resize(width, 300);
+        QCoreApplication::processEvents();
+        auto *title = window->header()->findChild<ui::ElidedLabel *>(); QVERIFY(title);
+        QVERIFY(title->width() >= 48);
+        c.plugins().manager(); c.plugins().hub()->showPanel("fixture:header", "Header panel", "link");
+        QCoreApplication::processEvents();
+        QVERIFY2(title->width() >= 48, qPrintable(QString("title width %1").arg(title->width())));
+        for (auto *button : window->header()->findChildren<QAbstractButton *>())
+            if (button->isVisible()) {
+                QVERIFY(window->header()->rect().contains(button->geometry()));
+                QVERIFY(!title->geometry().intersects(button->geometry()));
+            }
+        window->resize(260, 180); QCoreApplication::processEvents();
+        QVERIFY(title->width() >= 48);
+        auto *actions = window->header()->findChild<ui::IconButton *>("hnStickyWindowActions");
+        QVERIFY(actions && actions->isVisible());
+        auto *menu = actions->findChild<QMenu *>(); QVERIFY(menu);
+        QAction *panelAction = nullptr;
+        for (auto *a : menu->actions()) if (a->text() == "Plugin panels") panelAction = a;
+        QVERIFY(panelAction && panelAction->isVisible());
+        c.plugins().hub()->removePanel("fixture:header"); QCoreApplication::processEvents();
+        QVERIFY(!panelAction->isVisible());
+        QVERIFY(title->width() >= 48);
+    }
     void plugin_panel_icon_is_painted_in_header_and_overflow_action() {
         Lib lib;
         AppController c(lib.opts());

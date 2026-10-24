@@ -195,6 +195,10 @@ Theme loadTheme(const QString &name, bool dark) {
     return t;
 }
 
+int uiPixels(const Theme &t, int referencePx) {
+    return qMax(1, qRound(referencePx * t.baseSize / 14.0));
+}
+
 QFont labelFont(const Theme &t) {
     QFont f(t.fontFamily);
     f.setPixelSize(qMax(10, t.baseSize - 3));

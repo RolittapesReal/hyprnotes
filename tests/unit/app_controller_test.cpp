@@ -1,7 +1,16 @@
 #include "app_test_util.h"
 #include "policy.h"
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QLabel>
+#include <QPushButton>
+#include <QTimer>
+#include <QPlainTextEdit>
+#include <QMenu>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QWindow>
 
 using namespace apptest;
 using hn::platform::Action;
@@ -9,6 +18,155 @@ using hn::platform::Action;
 class ControllerTest : public QObject {
     Q_OBJECT
 private slots:
+    void initTestCase() {
+        qInfo() << "Qt platform:" << QGuiApplication::platformName();
+        QCOMPARE(QGuiApplication::platformName(), qEnvironmentVariable("QT_QPA_PLATFORM"));
+    }
+    void noteDetailsExposeFullIdentityWithoutEditing() {
+        Lib lib;
+        const QByteArray bytes("# A deliberately long note title with identifying words at the end\n\n#one #two #three #four #five #six #seven #eight\n");
+        lib.write("nested/identity.md", bytes);
+        AppController controller(lib.opts());
+        auto *session = controller.openSticky("nested/identity.md");
+        auto *window = controller.stickyOf("nested/identity.md");
+        window->resize(260, 180);
+        QTRY_VERIFY(window->isActiveWindow());
+        QString disclosure; QStringList keyboardTrace; bool readOnly = false; bool keyboardRoute = false;
+        QTimer::singleShot(0, &controller, [&] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) return;
+            const QStringList expected{QStringLiteral("Rename…\tF2"), QStringLiteral("Edit tags…"), QStringLiteral("Note details…")};
+            keyboardRoute = true;
+            for (const QString &item : expected) {
+                QWindow *target = QGuiApplication::focusWindow();
+                QWidget *focus = QApplication::focusWidget();
+                keyboardTrace << QStringLiteral("before window=%1/%2 widget=%3/%4 popup=%5 active=%6").arg(
+                    target ? QString::fromLatin1(target->metaObject()->className()) : QStringLiteral("<null>"),
+                    target ? target->objectName() : QString(),
+                    focus ? QString::fromLatin1(focus->metaObject()->className()) : QStringLiteral("<null>"),
+                    focus ? focus->objectName() : QString(),
+                    QApplication::activePopupWidget() ? QString::fromLatin1(QApplication::activePopupWidget()->metaObject()->className()) : QStringLiteral("<null>"),
+                    menu->activeAction() ? menu->activeAction()->text() : QStringLiteral("<none>"));
+                if (!target) { keyboardRoute = false; break; }
+                QTest::keyClick(target, Qt::Key_Down);
+                QCoreApplication::processEvents();
+                keyboardTrace << QStringLiteral("after popup=%1 menuActive=%2 action=%3").arg(
+                    QApplication::activePopupWidget() ? QString::fromLatin1(QApplication::activePopupWidget()->metaObject()->className()) : QStringLiteral("<null>"),
+                    menu->isActiveWindow() ? QStringLiteral("true") : QStringLiteral("false"),
+                    menu->activeAction() ? menu->activeAction()->text() : QStringLiteral("<none>"));
+                if (QApplication::activePopupWidget() != menu || !menu->activeAction() || menu->activeAction()->text() != item) {
+                    keyboardRoute = false;
+                    break;
+                }
+            }
+            if (!keyboardRoute) { menu->close(); return; }
+            QTimer::singleShot(0, &controller, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                if (auto *text = dialog->findChild<QPlainTextEdit *>()) {
+                    readOnly = text->isReadOnly(); disclosure = text->toPlainText();
+                    text->setFocus(Qt::TabFocusReason); QTest::keyClick(text, Qt::Key_End, Qt::ControlModifier);
+                }
+                dialog->reject();
+            });
+            QWindow *target = QGuiApplication::focusWindow();
+            if (target) QTest::keyClick(target, Qt::Key_Return);
+            else { keyboardRoute = false; menu->close(); }
+        });
+        QTest::keyClick(window, Qt::Key_F10, Qt::ShiftModifier);
+        QCoreApplication::processEvents();
+        QVERIFY2(keyboardRoute, qPrintable(keyboardTrace.join(QLatin1Char('\n'))));
+        QVERIFY(readOnly);
+        QVERIFY(disclosure.contains("identifying words at the end"));
+        QVERIFY(disclosure.contains("nested/identity.md"));
+        for (const auto *tag : {"one", "two", "three", "four", "five", "six", "seven", "eight"})
+            QVERIFY2(disclosure.contains(QString("#") + tag), tag);
+        QCOMPARE(session->editor()->toMarkdownBytes(), bytes);
+        QVERIFY(!session->dirty());
+    }
+    void renameDialogExplainsFileAndPreservesHeading_data() {
+        QTest::addColumn<bool>("accept");
+        QTest::newRow("rename") << true;
+        QTest::newRow("cancel") << false;
+    }
+    void renameExplanationFitsLargeText() {
+        Lib lib; const QByteArray bytes("# A heading that stays\n\nBody.\n");
+        lib.write("file.md", bytes);
+        AppController controller(lib.opts());
+        auto settings = controller.settings(); settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs());
+        controller.openSticky("file.md");
+        bool fits = false;
+        QTimer::singleShot(0, &controller, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            QCoreApplication::processEvents();
+            auto *input = dialog->findChild<QLineEdit *>();
+            for (auto *label : dialog->findChildren<QLabel *>()) {
+                if (!label->text().startsWith("This changes")) continue;
+                fits = input && label->height() >= label->heightForWidth(label->width())
+                    && !label->geometry().intersects(input->geometry())
+                    && dialog->rect().contains(label->geometry());
+            }
+            if (const auto output = qEnvironmentVariable("HN_SCREENSHOT_DIR"); !output.isEmpty())
+                dialog->grab().save(output + "/rename-32.png");
+            dialog->reject();
+        });
+        controller.promptRename("file.md", controller.stickyOf("file.md"));
+        QVERIFY2(fits, "The complete explanation must fit above the filename input at32px");
+        QCOMPARE(lib.read("file.md"), bytes);
+    }
+    void compactWindowMenuTransfersNoteThroughKeyboard() {
+        Lib lib; const QByteArray bytes("# Transfer test\n\nBody.\n"); lib.write("file.md", bytes);
+        AppController controller(lib.opts());
+        auto settings = controller.settings(); settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs()); controller.openSticky("file.md");
+        auto *window = controller.stickyOf("file.md"); window->resize(260, 180);
+        QTRY_VERIFY(window->isActiveWindow());
+        auto *actions = window->header()->findChild<hn::app::ui::IconButton *>("hnStickyWindowActions");
+        QVERIFY(actions && actions->isVisible()); actions->click();
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget()); QVERIFY(menu);
+        QWindow *target = QGuiApplication::focusWindow(); QVERIFY(target);
+        QTest::keyClick(target, Qt::Key_Down);
+        QVERIFY(menu->activeAction()); QCOMPARE(menu->activeAction()->text(), QString("Move to Organizer"));
+        target = QGuiApplication::focusWindow(); QVERIFY(target);
+        QTest::keyClick(target, Qt::Key_Return);
+        QVERIFY(!controller.stickyOf("file.md"));
+        QVERIFY(controller.organizer());
+        QCOMPARE(controller.organizer()->currentSession()->rel(), QString("file.md"));
+        QCOMPARE(controller.organizer()->currentSession()->editor()->toMarkdownBytes(), bytes);
+        QCOMPARE(lib.read("file.md"), bytes);
+    }
+    void renameDialogExplainsFileAndPreservesHeading() {
+        QFETCH(bool, accept);
+        Lib lib; const QByteArray bytes("# UI consistency audit\n\nBody text.\n");
+        lib.write("00-UI Audit.md", bytes);
+        AppController controller(lib.opts());
+        auto *session = controller.openSticky("00-UI Audit.md");
+        auto *window = controller.stickyOf("00-UI Audit.md");
+        QString title, text, confirmation, initial;
+        QTimer::singleShot(0, &controller, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            title = dialog->windowTitle();
+            for (auto *label : dialog->findChildren<QLabel *>()) text += label->text() + " ";
+            if (auto *input = dialog->findChild<QLineEdit *>()) { initial = input->text(); input->setText("01-renamed"); }
+            if (auto *buttons = dialog->findChild<QDialogButtonBox *>())
+                if (auto *button = buttons->button(QDialogButtonBox::Ok)) confirmation = button->text();
+            if (accept) dialog->accept(); else dialog->reject();
+        });
+        controller.promptRename("00-UI Audit.md", window);
+        QCOMPARE(title, QString("Rename file"));
+        QCOMPARE(initial, QString("00-UI Audit"));
+        QCOMPARE(confirmation, QString("Rename file"));
+        QVERIFY(text.contains("heading", Qt::CaseInsensitive));
+        QVERIFY(text.contains("filename", Qt::CaseInsensitive));
+        const auto path = accept ? QString("01-renamed.md") : QString("00-UI Audit.md");
+        QCOMPARE(lib.read(path), bytes);
+        QCOMPARE(session->title(), QString("UI consistency audit"));
+        QCOMPARE(session->rel(), path);
+        QVERIFY(!QFile::exists(lib.notes + (accept ? "/00-UI Audit.md" : "/01-renamed.md")));
+    }
     void tray_policy_logic() {
         QCOMPARE(organizerCloseAction(true, true), OrganizerClose::HideToTray);
         QCOMPARE(organizerCloseAction(true, false), OrganizerClose::CloseNormally);
@@ -310,7 +468,7 @@ private slots:
 };
 
 int main(int argc, char **argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
     ControllerTest t;

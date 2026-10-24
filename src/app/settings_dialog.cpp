@@ -1,5 +1,6 @@
 #include "settings_dialog.h"
 #include <QGuiApplication>
+#include <QApplication>
 #include <QStyleHints>
 #include "action_row.h"
 #include "plugins_page.h"
@@ -7,6 +8,7 @@
 #include "ui_common.h"
 #include "hn/theme/theme_io.h"
 #include <QCheckBox>
+#include <QAbstractItemView>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMessageBox>
@@ -21,15 +23,18 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QScreen>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QTimer>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <QWindow>
 
 using namespace hn::theme;
@@ -162,7 +167,25 @@ SettingsDialog::SettingsDialog(AppController *c, QWidget *parent) : QDialog(pare
     for (int i = 0; i < m_tabs->count(); ++i)
         if (auto *scroll = qobject_cast<QScrollArea *>(m_tabs->widget(i)))
             scroll->setAccessibleName(tr("%1 settings").arg(m_tabs->tabText(i)));
+    m_pageSelector = new QComboBox(this);
+    m_pageSelector->setObjectName("hnSettingsPageSelector");
+    m_pageSelector->setAccessibleName(tr("Settings pages"));
+    m_pageSelector->setFocusPolicy(Qt::StrongFocus);
+    for (int i = 0; i < m_tabs->count(); ++i) m_pageSelector->addItem(m_tabs->tabText(i));
+    m_pageSelector->setCurrentIndex(m_tabs->currentIndex());
+    m_pageSelector->installEventFilter(this);
+    m_pageSelector->view()->installEventFilter(this);
+    m_pageSelector->view()->window()->installEventFilter(this);
+    m_pageSelector->hide();
+    lay->addWidget(m_pageSelector);
     lay->addWidget(m_tabs);
+    connect(m_pageSelector, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (index >= 0 && index != m_tabs->currentIndex()) m_tabs->setCurrentIndex(index);
+    });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        const QSignalBlocker blocker(m_pageSelector);
+        m_pageSelector->setCurrentIndex(index);
+    });
     auto *fade = new ui::FadeOverlay(m_tabs->currentWidget()->parentWidget());
     connect(m_tabs, &QTabWidget::currentChanged, this,
         [this, fade, previous = QPointer<QWidget>(m_tabs->currentWidget())](int) mutable {
@@ -194,12 +217,50 @@ bool SettingsDialog::event(QEvent *event) {
     const bool handled = QDialog::event(event);
     if (event->type() == QEvent::ScreenChangeInternal || event->type() == QEvent::LayoutRequest)
         fitAvailableScreen();
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange || event->type() == QEvent::LayoutRequest) {
+        if (!m_pageNavigationPending) {
+            m_pageNavigationPending = true;
+            QTimer::singleShot(0, this, [this] { m_pageNavigationPending = false; updatePageNavigation(); });
+        }
+    }
     return handled;
 }
 
 void SettingsDialog::showEvent(QShowEvent *event) {
     QDialog::showEvent(event);
+    if (windowHandle()) windowHandle()->installEventFilter(this);
     fitAvailableScreen();
+    updatePageNavigation();
+}
+
+void SettingsDialog::resizeEvent(QResizeEvent *event) {
+    QDialog::resizeEvent(event);
+    updatePageNavigation();
+}
+
+void SettingsDialog::updatePageNavigation() {
+    if (!m_tabs || !m_pageSelector || !m_tabs->tabBar()) return;
+    const int selectorMinHeight = m_pageSelector->fontMetrics().height() + 8;
+    const bool selectorHeightChanged = m_pageSelector->minimumHeight() != selectorMinHeight;
+    if (selectorHeightChanged) {
+        m_pageSelector->setMinimumHeight(selectorMinHeight);
+        m_pageSelector->updateGeometry();
+    }
+    const bool compact = m_tabs->tabBar()->sizeHint().width() > m_tabs->contentsRect().width();
+    const bool modeChanged = compact != m_pageSelector->isVisible();
+    if (modeChanged) {
+        QWidget *focus = QApplication::focusWidget();
+        const bool selectorHadFocus = focus == m_pageSelector;
+        const bool tabsHadFocus = focus && m_tabs->tabBar()->isAncestorOf(focus);
+        m_tabs->tabBar()->setVisible(!compact);
+        m_pageSelector->setVisible(compact);
+        if (compact && tabsHadFocus) m_pageSelector->setFocus(Qt::OtherFocusReason);
+        else if (!compact && selectorHadFocus) m_tabs->tabBar()->setFocus(Qt::OtherFocusReason);
+    }
+    if (modeChanged || selectorHeightChanged) {
+        if (m_tabs->layout()) m_tabs->layout()->activate();
+        if (layout()) layout()->activate();
+    }
 }
 
 void SettingsDialog::fitAvailableScreen() {
@@ -445,6 +506,7 @@ void SettingsDialog::syncAppearanceFromController() {
     m_scheme->setCurrentIndex(settings.colorScheme == "light" ? 1 : settings.colorScheme == "dark" ? 2 : 0);
     m_motion->setChecked(settings.reduceMotion);
     refreshThemes(settings.theme);
+    QTimer::singleShot(0, this, [this] { updatePageNavigation(); });
 }
 
 void SettingsDialog::resizeKeyRows() {
@@ -455,6 +517,38 @@ void SettingsDialog::resizeKeyRows() {
 }
 
 bool SettingsDialog::eventFilter(QObject *watched, QEvent *event) {
+    if (m_pageSelector) {
+        const bool popupVisible = m_pageSelector->view()->isVisible();
+        const bool openSelectorTarget = watched == m_pageSelector ||
+            watched == m_pageSelector->view() || watched == m_pageSelector->view()->window() ||
+            watched == windowHandle();
+        const bool closedSelectorFocused = !popupVisible && m_pageSelector->isVisible() && m_pageSelector->hasFocus();
+        const bool closedSelectorTarget = watched == m_pageSelector || watched == windowHandle();
+        const bool pageNavigationTarget = popupVisible ? openSelectorTarget
+            : closedSelectorFocused && closedSelectorTarget;
+        if (pageNavigationTarget && event->type() == QEvent::ShortcutOverride) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+                key->accept();
+                return true;
+            }
+        }
+        if (pageNavigationTarget && event->type() == QEvent::KeyPress) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+                if (popupVisible) {
+                    // Commit the highlighted row before hiding the popup; this preserves Home navigation
+                    // even when the platform routes confirmation through the parent surface.
+                    const QModelIndex selected = m_pageSelector->view()->currentIndex();
+                    if (selected.isValid() && selected.model() == m_pageSelector->model())
+                        m_pageSelector->setCurrentIndex(selected.row());
+                    m_pageSelector->hidePopup();
+                }
+                key->accept();
+                return true;
+            }
+        }
+    }
     if (auto *editor = qobject_cast<QKeySequenceEdit *>(watched); editor && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         if (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab) {

@@ -11,7 +11,7 @@ class QAction;
 
 namespace hn::editor {
 
-// Fixed-height strip: mouse formatting keeps the caret; keyboard users can enter and traverse the controls.
+// Theme-scaled strip: mouse formatting keeps the caret; keyboard users can enter and traverse the controls.
 class FormattingToolbar : public QWidget {
     Q_OBJECT
 public:
@@ -37,6 +37,7 @@ protected:
 
 private:
     QToolButton *add(const QString &name, const QString &icon, const QString &tip, bool checkable);
+    void updateMetrics();
     void updateState();
     void retint();
     void updateOverflow();
@@ -47,6 +48,7 @@ private:
     hn::theme::Theme m_theme;
     QToolButton *m_bold, *m_italic, *m_style, *m_bullet, *m_numbered, *m_check, *m_link, *m_more;
     QAction *m_aStrike, *m_aCode, *m_aCodeBlock, *m_aModeToggle;
+    QAction *m_aBold = nullptr, *m_aItalic = nullptr;
     QList<QToolButton *> m_buttons;
     QList<QAction *> m_pluginActions;
     QList<PluginButton> m_pluginButtons;
@@ -56,6 +58,14 @@ private:
     QSet<QMenu *> m_openMenus;
     int m_menuDepth = 0;
     bool m_inCommand = false;
+    int m_controlWidth = 32;
+    int m_controlHeight = 28;
+    int m_styleWidth = 44;
+    int m_iconPixels = 16;
+    int m_gap = 2;
+    int m_horizontalMargin = 8;
+    int m_verticalMargin = 4;
+    int m_stripHeight = kHeight;
 };
 
 } // namespace hn::editor

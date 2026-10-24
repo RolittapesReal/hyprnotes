@@ -44,4 +44,7 @@ QString lastThemeError();
 // Additive: bold, small, tracked uppercase label font (QSS cannot express letter-spacing/uppercase).
 QFont labelFont(const Theme &theme);
 
+// Scale a 14px-theme reference metric to the chosen text size. Layouts still measure fonts/content.
+int uiPixels(const Theme &theme, int referencePx);
+
 } // namespace hn::theme

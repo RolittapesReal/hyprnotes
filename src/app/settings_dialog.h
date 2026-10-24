@@ -5,6 +5,7 @@
 
 class QDragEnterEvent;
 class QDropEvent;
+class QResizeEvent;
 
 class QCheckBox;
 class QComboBox;
@@ -14,6 +15,7 @@ class QSpinBox;
 class QPushButton;
 class QTableWidget;
 class QTabWidget;
+class QTabBar;
 class QScreen;
 class QShowEvent;
 
@@ -50,6 +52,7 @@ public:
 protected:
     bool event(QEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *e) override;
     void dropEvent(QDropEvent *e) override;
 private:
@@ -60,6 +63,7 @@ private:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void refreshThemes(const QString &select);
     void fitAvailableScreen();
+    void updatePageNavigation();
     QWidget *tabAppearance(), *tabNotes(), *tabBehavior(), *tabKeys();
     AppController *m_c;
     QComboBox *m_scheme, *m_theme;
@@ -70,12 +74,14 @@ private:
     QLabel *m_note;
     QTableWidget *m_keys;
     QTabWidget *m_tabs;
+    QComboBox *m_pageSelector = nullptr;
     PluginsPage *m_pluginsPage;
     QPointer<QScreen> m_screen;
     QMetaObject::Connection m_screenGeometryConnection;
     bool m_fittingScreen = false;
     bool m_loading = true;
     bool m_keysResizePending = false;
+    bool m_pageNavigationPending = false;
 };
 
 } // namespace hn::app

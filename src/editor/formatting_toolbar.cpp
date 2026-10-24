@@ -1,6 +1,7 @@
 #include "hn/editor/formatting_toolbar.h"
 
 #include <QKeyEvent>
+#include <QFontMetrics>
 #include <QMenu>
 #include <QPainter>
 #include <QShortcut>
@@ -19,8 +20,8 @@ QToolButton *FormattingToolbar::add(const QString &name, const QString &icon, co
     b->setFocusPolicy(Qt::TabFocus);   // keyboard reachability without click-to-focus
     b->installEventFilter(this);
     b->setCheckable(checkable);
-    b->setFixedSize(32, 28);
-    b->setIconSize(QSize(16, 16));
+    b->setFixedSize(m_controlWidth, m_controlHeight);
+    b->setIconSize(QSize(m_iconPixels, m_iconPixels));
     b->setAutoRaise(false);
     m_buttons.append(b);
     return b;
@@ -28,14 +29,12 @@ QToolButton *FormattingToolbar::add(const QString &name, const QString &icon, co
 
 FormattingToolbar::FormattingToolbar(NoteEditor *editor, QWidget *parent) : QWidget(parent), m_ed(editor)
 {
-    setFixedHeight(kHeight);
     setFocusPolicy(Qt::NoFocus);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     m_bold = add(QStringLiteral("bold"), QStringLiteral("bold"), tr("Bold (Ctrl+B)"), true);
     m_italic = add(QStringLiteral("italic"), QStringLiteral("italic"), tr("Italic (Ctrl+I)"), true);
     m_style = add(QStringLiteral("style"), QStringLiteral("h1"), tr("Text style"), false);
-    m_style->setFixedWidth(44);
     m_style->setPopupMode(QToolButton::InstantPopup);
     m_bullet = add(QStringLiteral("bullet"), QStringLiteral("list-ul"), tr("Bulleted list"), true);
     m_numbered = add(QStringLiteral("numbered"), QStringLiteral("list-ol"), tr("Numbered list"), true);
@@ -67,6 +66,14 @@ FormattingToolbar::FormattingToolbar(NoteEditor *editor, QWidget *parent) : QWid
 
     auto *mm = new QMenu(m_more);
     mm->setObjectName(QStringLiteral("moreMenu"));
+    m_aBold = mm->addAction(m_bold->accessibleName());
+    m_aBold->setCheckable(true);
+    connect(m_aBold, &QAction::triggered, m_bold, &QToolButton::click);
+    m_overflowActions << m_aBold;
+    m_aItalic = mm->addAction(m_italic->accessibleName());
+    m_aItalic->setCheckable(true);
+    connect(m_aItalic, &QAction::triggered, m_italic, &QToolButton::click);
+    m_overflowActions << m_aItalic;
     for (auto *button : {m_style, m_bullet, m_numbered, m_check, m_link}) {
         auto *a = button == m_style ? mm->addMenu(sm) : mm->addAction(button->accessibleName());
         a->setCheckable(button->isCheckable());
@@ -115,7 +122,8 @@ FormattingToolbar::FormattingToolbar(NoteEditor *editor, QWidget *parent) : QWid
 void FormattingToolbar::setTheme(const hn::theme::Theme &t)
 {
     m_theme = t;
-    // Local rules also serve standalone toolbars. Keep geometry constant in every state.
+    updateMetrics();
+    // Local rules also serve standalone toolbars.
     const QColor text = t.text.isValid() ? t.text : palette().color(QPalette::WindowText);
     const QColor selection = t.selection.isValid() ? t.selection : palette().color(QPalette::Midlight);
     const QColor accent = t.accent.isValid() ? t.accent : palette().color(QPalette::Highlight);
@@ -135,17 +143,40 @@ void FormattingToolbar::setTheme(const hn::theme::Theme &t)
     update();
 }
 
+void FormattingToolbar::updateMetrics()
+{
+    m_iconPixels = hn::theme::uiPixels(m_theme, 16);
+    QFont scaledFont = font();
+    scaledFont.setPixelSize(hn::theme::uiPixels(m_theme, 14));
+    setFont(scaledFont);
+    const QFontMetrics metrics(scaledFont);
+    m_controlWidth = qMax(32, qMax(m_iconPixels + 16, metrics.horizontalAdvance(QLatin1Char('M')) + 16));
+    m_controlHeight = qMax(28, qMax(m_iconPixels + 12, metrics.height() + 8));
+    m_styleWidth = m_controlWidth + qMax(12, hn::theme::uiPixels(m_theme, 12));
+    m_verticalMargin = qMax(4, hn::theme::uiPixels(m_theme, 4));
+    m_horizontalMargin = qMax(8, hn::theme::uiPixels(m_theme, 8));
+    m_gap = qMax(2, hn::theme::uiPixels(m_theme, 2));
+    m_stripHeight = m_controlHeight + m_verticalMargin * 2;
+    setFixedHeight(m_stripHeight);
+    for (auto *button : m_buttons) {
+        const int w = button == m_style ? m_styleWidth : m_controlWidth;
+        button->setFixedSize(w, m_controlHeight);
+        button->setIconSize(QSize(m_iconPixels, m_iconPixels));
+    }
+    for (auto *menu : findChildren<QMenu *>()) menu->setFont(scaledFont);
+}
+
 void FormattingToolbar::retint()
 {
     const QColor tint = m_theme.text.isValid() ? m_theme.text : palette().color(QPalette::WindowText);
     for (auto *b : m_buttons) {
         const QColor pressed = m_theme.accentText.isValid() ? m_theme.accentText : palette().color(QPalette::HighlightedText);
         const bool down = b->isDown() || m_openMenus.contains(b->menu());
-        b->setIcon(hn::theme::icon(b->property("iconName").toString(), down ? pressed : tint));
+        b->setIcon(hn::theme::icon(b->property("iconName").toString(), down ? pressed : tint, m_iconPixels));
     }
-    m_aStrike->setIcon(hn::theme::icon(QStringLiteral("strike"), tint));
-    m_aCode->setIcon(hn::theme::icon(QStringLiteral("code"), tint));
-    m_aCodeBlock->setIcon(hn::theme::icon(QStringLiteral("code"), tint));
+    m_aStrike->setIcon(hn::theme::icon(QStringLiteral("strike"), tint, m_iconPixels));
+    m_aCode->setIcon(hn::theme::icon(QStringLiteral("code"), tint, m_iconPixels));
+    m_aCodeBlock->setIcon(hn::theme::icon(QStringLiteral("code"), tint, m_iconPixels));
     updateState();
 }
 
@@ -158,8 +189,8 @@ void FormattingToolbar::updateState()
     m_aModeToggle->setEnabled(!m_ed->isReadOnly());
     m_aModeToggle->setText(m_ed->mode() == Mode::Visual ? tr("Switch to source mode") : tr("Switch to visual mode"));
     const QColor tint = m_theme.text.isValid() ? m_theme.text : palette().color(QPalette::WindowText);
-    for (auto *a : std::as_const(m_pluginActions)) if (!a->icon().isNull()) a->setIcon(hn::theme::icon(m_pluginButtons.value(m_pluginActions.indexOf(a) - 1).icon, tint));
-    m_aModeToggle->setIcon(hn::theme::icon(m_ed->mode() == Mode::Visual ? QStringLiteral("source") : QStringLiteral("visual"), tint));
+    for (auto *a : std::as_const(m_pluginActions)) if (!a->icon().isNull()) a->setIcon(hn::theme::icon(m_pluginButtons.value(m_pluginActions.indexOf(a) - 1).icon, tint, m_iconPixels));
+    m_aModeToggle->setIcon(hn::theme::icon(m_ed->mode() == Mode::Visual ? QStringLiteral("source") : QStringLiteral("visual"), tint, m_iconPixels));
     m_bold->setChecked(vis && m_ed->inlineActive(InlineStyle::Bold));
     m_italic->setChecked(vis && m_ed->inlineActive(InlineStyle::Italic));
     const ListKind k = vis ? m_ed->listKind() : ListKind::None;
@@ -167,10 +198,9 @@ void FormattingToolbar::updateState()
     m_numbered->setChecked(k == ListKind::Ordered);
     m_check->setChecked(k == ListKind::Check);
     for (auto *a : m_style->menu()->actions()) a->setChecked(vis && int(m_ed->blockStyle()) == a->data().toInt());
-    const QList<QToolButton *> secondary{m_style, m_bullet, m_numbered, m_check, m_link};
-    for (int i = 0; i < secondary.size(); ++i) {
-        m_overflowActions[i]->setEnabled(secondary[i]->isEnabled());
-        m_overflowActions[i]->setChecked(secondary[i]->isChecked());
+    for (int i = 0; i < m_overflowActions.size(); ++i) {
+        m_overflowActions[i]->setEnabled(m_buttons[i]->isEnabled());
+        if (m_overflowActions[i]->isCheckable()) m_overflowActions[i]->setChecked(m_buttons[i]->isChecked());
     }
 }
 
@@ -190,14 +220,23 @@ void FormattingToolbar::setPluginButtons(const QList<PluginButton> &buttons)
     for (const auto &b : buttons) {
         auto *a = mm->addAction(b.title);
         a->setProperty("hnPlugin", b.id);
-        if (!b.icon.isEmpty()) a->setIcon(hn::theme::icon(b.icon, tint));
+        if (!b.icon.isEmpty()) a->setIcon(hn::theme::icon(b.icon, tint, m_iconPixels));
         connect(a, &QAction::triggered, this, [this, id = b.id] { runCommand([this, id] { emit pluginButtonTriggered(id); }); });
         m_pluginActions << a;
     }
 }
 
-QSize FormattingToolbar::sizeHint() const { return QSize(320, kHeight); }
-QSize FormattingToolbar::minimumSizeHint() const { return QSize(116, kHeight); }
+QSize FormattingToolbar::sizeHint() const
+{
+    int width = m_horizontalMargin * 2 + (m_buttons.size() - 1) * m_gap;
+    for (auto *button : m_buttons) width += button == m_style ? m_styleWidth : m_controlWidth;
+    return QSize(width, m_stripHeight);
+}
+
+QSize FormattingToolbar::minimumSizeHint() const
+{
+    return QSize(m_horizontalMargin * 2 + m_controlWidth, m_stripHeight);
+}
 
 void FormattingToolbar::focusFirstControl()
 {
@@ -293,25 +332,31 @@ bool FormattingToolbar::eventFilter(QObject *object, QEvent *event)
 
 void FormattingToolbar::updateOverflow()
 {
-    const QList<QToolButton *> secondary{m_style, m_bullet, m_numbered, m_check, m_link};
-    const auto controlWidth = [this](QToolButton *b) { return b == m_style ? 44 : 32; };
-    int used = 16 + (m_buttons.size() - 1) * 2;
-    for (auto *b : m_buttons) used += controlWidth(b);
-    int keep = secondary.size();
-    while (keep > 0 && used > width()) used -= controlWidth(secondary[--keep]) + 2;
-    for (int i = 0; i < secondary.size(); ++i) {
-        const bool moveFocus = i >= keep && secondary[i]->hasFocus();
-        secondary[i]->setVisible(i < keep);
-        m_overflowActions[i]->setVisible(i >= keep);
+    if (!m_more || m_overflowActions.size() != m_buttons.size() - 1) return;
+    const int moreWidth = m_controlWidth;
+    const int capacity = qMax(0, width() - m_horizontalMargin * 2 - moreWidth - m_gap);
+    int used = 0;
+    for (int i = 0; i < m_buttons.size() - 1; ++i) {
+        auto *button = m_buttons[i];
+        const int buttonWidth = button == m_style ? m_styleWidth : m_controlWidth;
+        const int cost = buttonWidth + (used ? m_gap : 0);
+        const bool show = used + cost <= capacity;
+        const bool moveFocus = !show && button->hasFocus();
+        button->setVisible(show);
+        m_overflowActions[i]->setVisible(!show);
+        if (show) used += cost;
         if (moveFocus) { m_keyboardControl = m_more; m_more->setFocus(Qt::TabFocusReason); }
     }
-    // Fixed hit targets must not shrink to the icon's size hint under inherited QSS.
-    int x = 8;
+    // Fixed hit targets follow the measured icon/font metrics and remain inside the strip.
+    int x = m_horizontalMargin;
     for (auto *b : m_buttons) {
-        if (b == m_more) b->setGeometry(width() - 40, 3, 32, 28);
-        else if (!b->isHidden()) {
-            b->setGeometry(x, 3, controlWidth(b), 28);
-            x += controlWidth(b) + 2;
+        if (b == m_more) {
+            b->setGeometry(qMax(m_horizontalMargin, width() - m_horizontalMargin - moreWidth), m_verticalMargin,
+                           moreWidth, m_controlHeight);
+        } else if (!b->isHidden()) {
+            const int buttonWidth = b == m_style ? m_styleWidth : m_controlWidth;
+            b->setGeometry(x, m_verticalMargin, buttonWidth, m_controlHeight);
+            x += buttonWidth + m_gap;
         }
     }
 }

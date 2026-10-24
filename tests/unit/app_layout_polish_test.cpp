@@ -34,7 +34,10 @@ class AppLayoutPolishTest : public QObject {
             button->setFocus(Qt::TabFocusReason);
             if (scroll) QTRY_VERIFY(scroll->viewport()->rect().contains(inWidget(button, scroll->viewport())));
             QTRY_VERIFY(status->rect().contains(inWidget(button, status)));
-            QTRY_VERIFY(window->rect().contains(inWidget(button, window)));
+            QTRY_VERIFY2(window->rect().contains(inWidget(button, window)),
+                qPrintable(QString("button=%1 y=%2 height=%3 statusY=%4 statusH=%5 headerH=%6 windowH=%7")
+                    .arg(name).arg(inWidget(button, window).y()).arg(button->height())
+                    .arg(status->y()).arg(status->height()).arg(window->header()->height()).arg(window->height())));
         }
         QVERIFY(window->rect().contains(inWidget(status, window)));
         status->button(names.first())->setFocus(Qt::TabFocusReason);
@@ -51,6 +54,98 @@ private slots:
     }
     void init() { m_savedTheme = ui::theme(); }
     void cleanup() { ui::setTheme(m_savedTheme); hn::theme::applyTheme(m_savedTheme); }
+    void paintedChromeTracksTextPreference() {
+        auto theme = hn::theme::loadTheme("modernist", false);
+        theme.baseSize = 14; ui::setTheme(theme); hn::theme::applyTheme(theme);
+        NoteDelegate note; RailDelegate rail;
+        RailModel railModel; railModel.setItems({{RailItem::All, "All notes", {}, 3, 0}});
+        const auto index = railModel.index(0);
+        const int smallNote = note.sizeHint({}, {}).height();
+        const int smallRail = rail.sizeHint({}, index).height();
+        QWidget host;
+        ui::IconButton button("more", "Actions", &host, 32);
+        host.show(); QCoreApplication::processEvents();
+        const auto smallButton = button.size();
+        theme.baseSize = 32; ui::setTheme(theme); hn::theme::applyTheme(theme);
+        QCoreApplication::processEvents();
+        QVERIFY(note.sizeHint({}, {}).height() > smallNote);
+        QVERIFY(rail.sizeHint({}, index).height() > smallRail);
+        QVERIFY(button.height() > smallButton.height());
+        theme.baseSize = 14; ui::setTheme(theme); hn::theme::applyTheme(theme);
+        QCoreApplication::processEvents();
+        QCOMPARE(note.sizeHint({}, {}).height(), smallNote);
+        QCOMPARE(rail.sizeHint({}, index).height(), smallRail);
+        QCOMPARE(button.size(), smallButton);
+    }
+    void scaledWindowsKeepContentAndControlsInside_data() {
+        QTest::addColumn<int>("fontSize"); QTest::addColumn<bool>("dark");
+        for (int size : {8, 14, 32}) for (bool dark : {false, true})
+            QTest::newRow(qPrintable(QString("%1-%2").arg(size).arg(dark ? "dark" : "light"))) << size << dark;
+    }
+    void scaledWindowsKeepContentAndControlsInside() {
+        QFETCH(int, fontSize); QFETCH(bool, dark);
+        Lib lib;
+        lib.write("projects/identity.md", "# A distinctive project note\n\nSome useful text.\n\n#one #two #three #four #five #six #seven #eight\n");
+        lib.write("another.md", "# Another note\n\nSecond note.\n");
+        AppController controller(lib.opts()); controller.showOrganizer();
+        auto *organizer = controller.organizer();
+        controller.openInOrganizer("projects/identity.md");
+        organizer->resize(720, 480);
+        auto settings = controller.settings(); settings.fontSize = fontSize;
+        settings.colorScheme = dark ? "dark" : "light";
+        controller.applySettings(settings, controller.prefs());
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(organizer->model()->rowCount(), 2);
+        QCOMPARE(organizer->size(), QSize(720, 480));
+        auto *editor = organizer->findChild<QWidget *>("hnEditorColumn"); QVERIFY(editor);
+        auto *title = editor->findChild<ui::ElidedLabel *>(); QVERIFY(title);
+        QVERIFY2(title->width() >= 48, qPrintable(QString("title width %1").arg(title->width())));
+        QVERIFY(editor->rect().contains(inWidget(title, editor)));
+        const auto output = qEnvironmentVariable("HN_SCREENSHOT_DIR");
+        const auto suffix = QString("%1-%2.png").arg(fontSize).arg(dark ? "dark" : "light");
+        if (!output.isEmpty()) QVERIFY(organizer->grab().save(output + "/organizer-720-" + suffix));
+        controller.openSticky("projects/identity.md");
+        auto *sticky = controller.stickyOf("projects/identity.md"); sticky->resize(260, 180);
+        QCoreApplication::processEvents();
+        QCOMPARE(sticky->size(), QSize(260, 180));
+        QVERIFY(sticky->rect().contains(inWidget(sticky->header(), sticky)));
+        QVERIFY(sticky->rect().contains(inWidget(sticky->status(), sticky)));
+        if (!output.isEmpty()) QVERIFY(sticky->grab().save(output + "/sticky-260-" + suffix));
+    }
+    void stickyLargeTextKeepsHeaderActionsAndIdentityReachable() {
+        Lib lib; lib.write("a.md", "# A descriptive note title\n\nBody\n");
+        AppController controller(lib.opts()); controller.openSticky("a.md");
+        auto *window = controller.stickyOf("a.md"); window->resize(260, 180);
+        auto settings = controller.settings(); settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs());
+        QCoreApplication::processEvents();
+        auto *header = window->header();
+        auto *title = header->findChild<ui::ElidedLabel *>(); QVERIFY(title);
+        QVERIFY(title->width() >= 48);
+        QCOMPARE(title->accessibleName(), QString("A descriptive note title"));
+        QList<QRect> occupied{title->geometry()};
+        for (auto *button : header->findChildren<QAbstractButton *>()) {
+            if (!button->isVisible()) continue;
+            QVERIFY2(header->rect().contains(button->geometry()), qPrintable(button->accessibleName()));
+            for (const auto &other : occupied) QVERIFY(!other.intersects(button->geometry()));
+            occupied << button->geometry();
+        }
+        auto *actions = header->findChild<ui::IconButton *>("hnStickyWindowActions");
+        QVERIFY(actions && actions->isVisible());
+        auto *menu = actions->findChild<QMenu *>(); QVERIFY(menu);
+        QStringList names;
+        for (auto *action : menu->actions()) names << action->text();
+        QVERIFY(names.contains("Move to Organizer"));
+        QVERIFY(names.contains("Show on all workspaces"));
+        for (auto *action : menu->actions())
+            if (action->text() == "Show on all workspaces") action->trigger();
+        QCOMPARE(window->workspaceMode(), hn::platform::WorkspaceMode::AllWorkspaces);
+        for (auto *action : menu->actions())
+            if (action->text() == "Move to Organizer") { action->trigger(); break; }
+        QVERIFY(!controller.stickyOf("a.md"));
+        QVERIFY(controller.organizer());
+        QCOMPARE(controller.organizer()->currentSession()->rel(), QString("a.md"));
+    }
     void noMatchesOffersAWorkingClearFiltersAction() {
         Lib lib; lib.write("work/a.md", "# Alpha\n"); lib.write("b.md", "# Beta\n");
         AppController controller(lib.opts()); controller.showOrganizer();
@@ -104,15 +199,18 @@ private slots:
             for (const auto &other : occupied) QVERIFY(!other.intersects(button->geometry()));
             occupied << button->geometry();
         }
-        QCOMPARE(window->chip()->text(), width < 390 ? QString("Here") : QString("This workspace"));
+        QCOMPARE(window->chip()->text(), QString("This workspace"));
         window->chip()->click(); QCOMPARE(window->chip()->text(), QString("Pinned"));
         QCoreApplication::processEvents();
         QVERIFY(title->width() >= 48);
-        QVERIFY(!title->geometry().intersects(window->chip()->geometry()));
-        QVERIFY(!window->chip()->geometry().intersects(window->popInButton()->geometry()));
-        for (auto *button : window->header()->findChildren<QAbstractButton *>())
-            if (button != window->chip() && button->isVisible())
-                QVERIFY(!window->chip()->geometry().intersects(button->geometry()));
+        if (window->chip()->isVisible()) {
+            QVERIFY(!title->geometry().intersects(window->chip()->geometry()));
+            for (auto *button : window->header()->findChildren<QAbstractButton *>())
+                if (button != window->chip() && button->isVisible())
+                    QVERIFY(!window->chip()->geometry().intersects(button->geometry()));
+        } else {
+            QVERIFY(window->header()->findChild<ui::IconButton *>("hnStickyWindowActions")->isVisible());
+        }
         window->setToolbarShown(true);
         ui::IconButton *format = nullptr;
         for (auto *button : window->header()->findChildren<ui::IconButton *>())

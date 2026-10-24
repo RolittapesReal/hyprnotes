@@ -41,6 +41,9 @@ QString chooseSaveFile(QWidget *parent, const QString &title, const QString &fil
 QString chooseDirectory(QWidget *parent, const QString &title, const QString &directory = {});
 QFont uiFont(int px, int weight = QFont::Normal);
 QFont labelFont(int px = 0);
+int chromePx(int referencePx);
+QFont chromeFont(int referencePx, int weight = QFont::Normal);
+QFont chromeLabelFont(int referencePx);
 QColor noteColor(int index);
 QString relativeTime(const QDateTime &t);
 QString accentButtonStyle();   // flat vermilion primary button (QPushButton)
@@ -67,8 +70,10 @@ protected:
     void focusInEvent(QFocusEvent *e) override;
     void focusOutEvent(QFocusEvent *e) override { m_kbd = false; QAbstractButton::focusOutEvent(e); }
 private:
+    void syncMetrics();
     QString m_icon;
     QSize m_size;
+    int m_referenceSide;
     bool m_kbd = false;
 };
 
@@ -93,7 +98,7 @@ class ElidedLabel : public QWidget {
     Q_OBJECT
 public:
     explicit ElidedLabel(QWidget *parent = nullptr) : QWidget(parent) { setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); }
-    void setText(const QString &t) { m_text = t; setToolTip(t); update(); }
+    void setText(const QString &t) { m_text = t; setToolTip(t); setAccessibleName(t); update(); }
     QString text() const { return m_text; }
     void setColor(const QColor &c) { m_color = c; update(); }
     void setTextFont(const QFont &f) { setFont(f); updateGeometry(); update(); }

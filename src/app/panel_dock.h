@@ -27,7 +27,12 @@ public:
     explicit DockToggle(QWidget *p) : QAbstractButton(p) {
         setCheckable(true);
         setFocusPolicy(Qt::TabFocus);
-        setFixedSize(32, 32);
+        auto resizeControl = [this] {
+            const int side = qMax(32, ui::chromePx(16) + 16);
+            setFixedSize(side, side); update();
+        };
+        connect(ui::themeNotifier(), &ui::ThemeNotifier::changed, this, resizeControl);
+        resizeControl();
         setCursor(Qt::PointingHandCursor);
         setToolTip(QObject::tr("Panels (Ctrl+Shift+L)"));
         setAccessibleName(QObject::tr("Panels"));
@@ -37,10 +42,12 @@ protected:
         QPainter p(this);
         const auto &t = ui::theme();
         if (underMouse()) p.fillRect(rect(), t.selection);
-        const QRect r(8, 9, 16, 14);
+        const int iconW = ui::chromePx(16), iconH = ui::chromePx(14);
+        const QRect r((width() - iconW) / 2, (height() - iconH) / 2, iconW, iconH);
         p.setPen(QPen(t.text, 1.5));
         p.drawRect(r);
-        const QRect pane(r.right() - 5, r.top(), 5, r.height());
+        const int paneW = ui::chromePx(5);
+        const QRect pane(r.right() - paneW, r.top(), paneW, r.height());
         if (isChecked()) p.fillRect(pane, t.accent); else p.drawLine(pane.left(), r.top(), pane.left(), r.bottom());
         if (hasFocus()) ui::paintFocusRing(&p, rect());
     }

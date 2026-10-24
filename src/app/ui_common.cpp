@@ -136,6 +136,10 @@ QFont labelFont(int px) {
     return f;
 }
 
+int chromePx(int referencePx) { return hn::theme::uiPixels(theme(), referencePx); }
+QFont chromeFont(int referencePx, int weight) { return uiFont(qMax(8, chromePx(referencePx)), weight); }
+QFont chromeLabelFont(int referencePx) { return labelFont(qMax(8, chromePx(referencePx))); }
+
 QColor noteColor(int index) { return g_theme.noteAccent[qBound(0, index, 5)]; }
 
 QString relativeTime(const QDateTime &t) {
@@ -162,7 +166,7 @@ QKeySequence defaultKey(const QString &id) { return id == "command-palette" ? QK
 QVector<QRect> paintTagChips(QPainter *p, const QRect &r, const QStringList &tags, int hover, bool onSelection) {
     QVector<QRect> hits;
     const auto &t = theme();
-    const QFont f = uiFont(11, QFont::DemiBold);
+    const QFont f = chromeFont(11, QFont::DemiBold);
     const QFontMetrics fm(f);
     p->save();
     p->setFont(f);
@@ -213,13 +217,21 @@ QString accentButtonStyle() {
 
 // ---------------------------------------------------------------- IconButton
 IconButton::IconButton(const QString &iconName, const QString &tip, QWidget *parent, int size)
-    : QAbstractButton(parent), m_icon(iconName), m_size(size, size) {
+    : QAbstractButton(parent), m_icon(iconName), m_size(size, size), m_referenceSide(size) {
     setToolTip(tip);
     setAccessibleName(tip);
     setFixedSize(m_size);
     setFocusPolicy(Qt::TabFocus);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover);
+    connect(themeNotifier(), &ThemeNotifier::changed, this, [this] { syncMetrics(); update(); });
+    syncMetrics();
+}
+
+void IconButton::syncMetrics() {
+    const int side = qMax(m_referenceSide, chromePx(16) + qMax(4, m_referenceSide - 16));
+    m_size = QSize(side, side);
+    setFixedSize(m_size);
 }
 
 void IconButton::focusInEvent(QFocusEvent *e) {
@@ -237,9 +249,10 @@ void IconButton::paintEvent(QPaintEvent *) {
     if (isDown()) { fill(t.accent); fg = t.accentText; }
     else if (underMouse() && isEnabled()) fill(t.selection);
     else if (isChecked()) { fill(t.selection); p.fillRect(QRect(4, height() - 2, width() - 8, 2), t.accent); }
-    const QIcon ic = ui::icon(m_icon, fg, 16);
-    const QPixmap pm = ic.pixmap(QSize(16, 16), devicePixelRatioF());
-    p.drawPixmap((width() - 16) / 2, (height() - 16) / 2, pm);
+    const int iconSide = qMin(chromePx(16), qMin(width(), height()) - 4);
+    const QIcon ic = ui::icon(m_icon, fg, iconSide);
+    const QPixmap pm = ic.pixmap(QSize(iconSide, iconSide), devicePixelRatioF());
+    p.drawPixmap((width() - iconSide) / 2, (height() - iconSide) / 2, pm);
     if (hasFocus() && m_kbd) {
         paintFocusRing(&p, rect());
     }
@@ -247,8 +260,8 @@ void IconButton::paintEvent(QPaintEvent *) {
 
 // ---------------------------------------------------------------- ChipButton
 QSize ChipButton::sizeHint() const {
-    QFontMetrics fm(labelFont(10));
-    return {fm.horizontalAdvance(text()) + (m_icon.isEmpty() ? 16 : 34), 20};
+    QFontMetrics fm(chromeLabelFont(10));
+    return {fm.horizontalAdvance(text()) + (m_icon.isEmpty() ? 16 : chromePx(12) + 22), qMax(20, fm.height() + 6)};
 }
 
 void ChipButton::paintEvent(QPaintEvent *) {
@@ -261,11 +274,12 @@ void ChipButton::paintEvent(QPaintEvent *) {
     p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), t.radius, t.radius);
     int x = 8;
     if (!m_icon.isEmpty()) {
-        p.drawPixmap(x - 2, (height() - 12) / 2, ui::icon(m_icon, fg, 12).pixmap(QSize(12, 12), devicePixelRatioF()));
-        x += 16;
+        const int iconSide = chromePx(12);
+        p.drawPixmap(x - 2, (height() - iconSide) / 2, ui::icon(m_icon, fg, iconSide).pixmap(QSize(iconSide, iconSide), devicePixelRatioF()));
+        x += iconSide + 4;
     }
     p.setPen(fg);
-    p.setFont(labelFont(10));
+    p.setFont(chromeLabelFont(10));
     p.drawText(QRect(x, 0, width() - x - 6, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
     if (hasFocus() && m_kbd) paintFocusRing(&p, rect());
 }
