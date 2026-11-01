@@ -8,8 +8,10 @@
 *.hnplugin
 .cache/
 compile_commands.json
+/tools/mcp/node_modules/
 
 # internal design specs, implementation plans and benchmark/evidence docs: kept locally, never published
+/.superpowers/
 /docs/superpowers/
 /docs/benchmarks/
 
@@ -19,3 +21,20 @@ compile_commands.json
 /tests/lifecycle/
 /tests/benchmarks/
 /tests/attached_sessions/
+
+# Historical local handoffs and investigation reports (preserve on disk).
+/HANDOFF-2026-10-18.md
+/PART_A_HANDOFF.md
+/cppcheck-disposition-evidence-review-20261014.md
+/cppcheck-disposition-independent-review-20261014.md
+/fuzz-full65-performance-fix-brief-20261014.md
+/fuzz-nongui-next-package-20261014.md
+/genuine-clang-static-verification-20261014.md
+/handoff.md
+/live-harness-architecture-failure-review-20261014.md
+/memory-gate-growth-diagnosis-20261014.md
+/task7-8-regression-review.md
+/task7-nongui-next-package-20261014.md
+/task7-nongui-proposal-review-20261014.md
+/task7-optimization-audit.md
+/task7-performance-diagnosis-followup-review.md

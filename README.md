@@ -47,7 +47,7 @@ You need Arch Linux (or another pacman-based distro) on x86_64 and a Wayland ses
 
 To update, pull the latest changes, rebuild, then repeat step 3. Close Hyprnotes before installing so the next launch uses the new version. `sudo pacman -R hyprnotes` removes it and leaves your notes and settings alone.
 
-If you'd rather not build, download the signed package from the [releases page](https://github.com/RolittapesReal/hyprnotes/releases). [docs/install.md](docs/install.md) covers verifying it, the bootstrap script, the tray and Hyprland setup, and what to do when something goes wrong.
+The public 0.3.0 tag and signed package are not published yet. Until they are, build from source. [docs/install.md](docs/install.md) explains package verification, the bootstrap script, tray and Hyprland setup, and common installation problems.
 
 ## Use
 
@@ -85,9 +85,9 @@ ctest --test-dir build
 
 ## Status
 
-Version 0.3.0. See the [release notes](CHANGELOG.md). The 0.2.2 baseline fixes note-colour swatches, matches tooltips to the menus, and adds short transitions between notes and settings pages. Sticky windows have roomier controls, and F1 opens Settings → Keys. Broader hardening qualification is deferred.
+The project version is 0.3.0. See the [release notes](CHANGELOG.md). The 0.2.2 baseline fixed note-colour swatches, matched tooltips to their menus, and added short transitions between notes and settings pages. Sticky windows have roomier controls, and F1 opens Settings → Keys. Broader hardening qualification is deferred.
 
-Before the 0.2.1 version update, the full Release suite passed 88/88 and the matching ASan/LSan/UBSan run passed 87/88, with one unchanged load-time assertion failing and no sanitizer diagnostics. The final focused regression run passed all three targets. Numeric performance and memory failures remain recorded; reducing scope did not turn them into passes. Compositor checks come from one Arch/Hyprland setup and do not establish compatibility across machines. See the [testing notes](docs/testing.md) for evidence and limits, and the [live-test recipe](tests/live/README.md) for isolated compositor checks.
+Validation is scoped to the checks that were run. Earlier performance and memory targets remain unmet, and results from one Arch/Hyprland setup do not establish cross-machine compatibility. See the [testing guide](docs/testing.md) for repeatable checks and qualification limits, and the [live-test recipe](tests/live/README.md) for isolated compositor checks.
 
 ## License
 
