@@ -14,6 +14,7 @@ struct RecoveryEntry {
     bool hadDisk = false;
     QByteArray external;     // observed external version when a conflict happened
     bool conflict = false;
+    bool externalAvailable = false; // external payload was read successfully; empty bytes are valid
     quint64 baseRevision = 0;
     QDateTime time;
 };

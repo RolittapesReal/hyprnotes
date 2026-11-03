@@ -151,7 +151,33 @@ OrganizerWindow::OrganizerWindow(AppController *c) : QWidget(nullptr, Qt::Window
     m_model->isOpen = [c](const QString &r) { return c->stickyOf(r) != nullptr; };
     m_railModel = new RailModel(this);
 
-    auto *root = new QHBoxLayout(this);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    m_recoveryNoticeCard = new QWidget(this);
+    m_recoveryNoticeCard->setObjectName("hnRecoveryNoticeCard");
+    auto *noticeLayout = new QHBoxLayout(m_recoveryNoticeCard);
+    noticeLayout->setContentsMargins(16, 8, 16, 8);
+    noticeLayout->setSpacing(12);
+    m_recoveryNotice = new QLabel(m_recoveryNoticeCard);
+    m_recoveryNotice->setObjectName("hnRecoveryNotice");
+    m_recoveryNotice->setTextFormat(Qt::PlainText);
+    m_recoveryNotice->setWordWrap(true);
+    m_recoveryNotice->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_recoveryNotice->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    m_dismissRecoveryNotice = new QPushButton(tr("Dismiss"), m_recoveryNoticeCard);
+    m_dismissRecoveryNotice->setObjectName("hnDismissRecoveryNotice");
+    m_dismissRecoveryNotice->setAccessibleName(tr("Dismiss recovery notice"));
+    m_dismissRecoveryNotice->setCursor(Qt::PointingHandCursor);
+    m_dismissRecoveryNotice->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    noticeLayout->addWidget(m_recoveryNotice, 1);
+    noticeLayout->addWidget(m_dismissRecoveryNotice, 0, Qt::AlignTop);
+    connect(m_dismissRecoveryNotice, &QPushButton::clicked, this, [this] { m_c->dismissRecoveryNotice(); });
+    outer->addWidget(m_recoveryNoticeCard);
+    m_recoveryNoticeCard->hide();
+
+    auto *content = new QWidget(this);
+    auto *root = new QHBoxLayout(content);
     m_root = root;
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
@@ -310,6 +336,7 @@ OrganizerWindow::OrganizerWindow(AppController *c) : QWidget(nullptr, Qt::Window
     m_editorStack->addWidget(m_pane);
     m_editorStack->addWidget(m_elsewherePanel);
     root->addWidget(edHost, 1);
+    outer->addWidget(content, 1);
 
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(kDebounceMs);
@@ -548,6 +575,15 @@ void OrganizerWindow::pickColor(const QPoint &global) {
 
 void OrganizerWindow::restyle() {
     const auto &t = ui::theme();
+    m_recoveryNoticeCard->setStyleSheet(QString("QWidget#hnRecoveryNoticeCard { background: %1; border-bottom: 1px solid %2; }")
+                                           .arg(t.surface.name(), t.border.name()));
+    m_recoveryNotice->setFont(ui::chromeFont(12));
+    m_recoveryNotice->setStyleSheet(QString("color: %1; background: transparent;").arg(t.text.name()));
+    m_dismissRecoveryNotice->setFont(ui::chromeFont(11, QFont::DemiBold));
+    m_dismissRecoveryNotice->setStyleSheet(QString(
+        "QPushButton { color: %1; background: transparent; border: 1px solid %2; padding: 6px 10px; }"
+        "QPushButton:focus { border: 2px solid %3; }")
+        .arg(t.text.name(), t.border.name(), t.accent.name()));
     m_newBtn->setStyleSheet(ui::accentButtonStyle());
     m_newBtn->setIcon(ui::icon("plus", t.accentText, 16));
     {   // The rail is a fixed 184px: at large text sizes drop the label (icon + tooltip) rather than clip it.
@@ -578,6 +614,13 @@ void OrganizerWindow::restyle() {
 void OrganizerWindow::present(bool focus) {
     if (!isVisible()) { setAttribute(Qt::WA_ShowWithoutActivating, !focus); show(); }
     if (focus) { raise(); activateWindow(); }
+}
+
+void OrganizerWindow::setRecoveryNotice(const QString &message) {
+    m_recoveryNotice->setText(message);
+    m_recoveryNotice->setToolTip(message);
+    m_recoveryNotice->setAccessibleName(message);
+    m_recoveryNoticeCard->setVisible(!message.isEmpty());
 }
 
 void OrganizerWindow::focusSearch() {

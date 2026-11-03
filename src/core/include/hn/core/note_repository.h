@@ -63,6 +63,7 @@ public:
     void watch(const QString &rel);
     void unwatch(const QString &rel);
     void watchLibrary(bool on = true);
+    bool libraryWatchComplete() const { return m_libWatch && m_libraryWatchComplete; }
     bool isArmed(const QString &rel) const; // file watch currently active
     void setDebounceMs(int ms) { m_timer.setInterval(ms); }
     void reconcileNow(); // startup / resume / watch failure
@@ -79,6 +80,7 @@ signals:
     void fileRemoved(const QString &relPath);
     void renamed(const QString &oldRel, const QString &newRel);
     void libraryChanged(const QString &relDir);
+    void libraryFileChanged(const QString &relPath);
 
 private:
     struct Job { QByteArray bytes; quint64 rev = 0, baseRev = 0; bool force = false; };
@@ -98,6 +100,9 @@ private:
     void finish(const QString &rel, const Job &job, const Result &r);
     void onFsEvent();
     void kick();
+    bool armLibraryDirectory(const QString &absDir);
+    bool armLibraryFile(const QString &rel);
+    void watchLibraryTree(const QString &absDir);
     QString relOf(const QString &abs) const;
 
     QString m_root;
@@ -106,7 +111,11 @@ private:
     QHash<QString, State> m_state;
     QSet<QString> m_watched;
     bool m_libWatch = false;
+    bool m_libraryWatchComplete = false;
+    QSet<QString> m_libraryWatchedFiles;
+    QSet<QString> m_libraryWatchedDirs;
     QSet<QString> m_dirtyDirs;
+    QSet<QString> m_dirtyLibraryFiles;
     QFileSystemWatcher m_fsw;
     QTimer m_timer;
     QElapsedTimer m_burst;

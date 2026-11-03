@@ -193,29 +193,44 @@ bool sqliteVersionSupported(const QString &version) {
 struct LibraryIndex::Impl {
     QString root, dbPath, conn;
     bool opened = false;
+    QString failure;
     NameMaps maps;
     bool mapsLoaded = false;
     QSet<QString> pendTails, pendAliases;
     std::unique_ptr<QueryEngine> qe;
 
     QSqlDatabase db() const { return QSqlDatabase::database(conn, false); }
-    bool exec(const QString &sql) { QSqlQuery q(db()); return q.exec(sql); }
+    bool fail(const QString &detail) {
+        if (failure.isEmpty()) failure = detail.trimmed().left(300);
+        if (failure.isEmpty()) failure = QStringLiteral("index database operation failed");
+        return false;
+    }
+    bool exec(const QString &sql) {
+        QSqlQuery q(db());
+        if (q.exec(sql)) return true;
+        return fail(q.lastError().text());
+    }
 
     QString unsupportedSqlite;   // non-empty: the runtime SQLite is too old
     bool open() {
         if (opened) return true;
-        QDir().mkpath(QFileInfo(dbPath).absolutePath());
+        failure.clear();
+        if (!QDir().mkpath(QFileInfo(dbPath).absolutePath())) return fail(QStringLiteral("cannot create index cache directory"));
         for (int attempt = 0; attempt < 2; ++attempt) {
             {
                 QSqlDatabase d = QSqlDatabase::contains(conn) ? QSqlDatabase::database(conn, false)
                                                               : QSqlDatabase::addDatabase("QSQLITE", conn);
                 d.setDatabaseName(dbPath);
                 bool ok = d.open();
+                if (!ok) fail(d.lastError().text());
+                else failure.clear();
                 int ver = -1;
                 if (ok) {
                     QSqlQuery vq(d);
                     // Only a successfully read, too-old version is "unsupported"; a failing query is the corrupt-cache path below.
-                    if (vq.exec("SELECT sqlite_version()") && vq.next() && !sqliteVersionSupported(vq.value(0).toString())) {
+                    if (!vq.exec("SELECT sqlite_version()") || !vq.next()) {
+                        fail(vq.lastError().text());
+                    } else if (!sqliteVersionSupported(vq.value(0).toString())) {
                         unsupportedSqlite = vq.value(0).toString();
                         qWarning().noquote() << "hyprnotes: SQLite" << unsupportedSqlite << "is older than the required 3.35; search is unavailable";
                         d.close();
@@ -224,20 +239,23 @@ struct LibraryIndex::Impl {
                     }
                 }
                 if (ok) {
-                    exec("PRAGMA cache_size=-4096");   // 4 MiB page cache
-                    exec("PRAGMA temp_store=1");       // file-backed temp work
-                    exec("PRAGMA synchronous=OFF");    // rebuildable cache
-                    exec("PRAGMA journal_mode=MEMORY");
-                    QSqlQuery q(d);
-                    if (q.exec("PRAGMA user_version") && q.next()) ver = q.value(0).toInt();
+                    if (!exec("PRAGMA cache_size=-4096") || !exec("PRAGMA temp_store=1")
+                        || !exec("PRAGMA synchronous=OFF") || !exec("PRAGMA journal_mode=MEMORY")) {
+                        d.close();
+                    } else {
+                        QSqlQuery q(d);
+                        if (q.exec("PRAGMA user_version") && q.next()) ver = q.value(0).toInt();
+                        else fail(q.lastError().text());
+                    }
                 }
-                if (ok && ver == kSchemaVersion) { opened = true; return true; }
-                if (ok && ver == 0 && createSchema()) { opened = true; return true; }
+                if (ok && ver == kSchemaVersion && failure.isEmpty()) { opened = true; return true; }
+                if (ok && ver == 0 && createSchema() && failure.isEmpty()) { opened = true; return true; }
                 d.close();
             }
             QSqlDatabase::removeDatabase(conn);
             QFile::remove(dbPath); // corrupt or other schema version: cache is disposable => rebuilt by sync()
         }
+        if (failure.isEmpty()) fail(QStringLiteral("could not open or initialize index database"));
         return false;
     }
     static constexpr int kSchemaVersion = 3;
@@ -285,9 +303,9 @@ struct LibraryIndex::Impl {
         QHash<qint64, QStringList> al;
         QSqlQuery a(db());
         a.setForwardOnly(true);
-        a.exec("SELECT note_id,alias_lc FROM aliases");
+        if (!a.exec("SELECT note_id,alias_lc FROM aliases")) { fail(a.lastError().text()); return; }
         while (a.next()) al[a.value(0).toLongLong()] << a.value(1).toString();
-        q.exec("SELECT id,path FROM notes");
+        if (!q.exec("SELECT id,path FROM notes")) { fail(q.lastError().text()); return; }
         while (q.next()) maps.add(q.value(0).toLongLong(), q.value(1).toString(), al.value(q.value(0).toLongLong()));
         mapsLoaded = true;
     }
@@ -296,7 +314,7 @@ struct LibraryIndex::Impl {
         for (const auto &a : aliasLc) pendAliases.insert(a);
     }
 
-    void removeRowById(const QVariant &id) {
+    bool removeRowById(const QVariant &id) {
         for (auto *sql : {"INSERT INTO fts_raw(fts_raw,rowid,t,b) SELECT 'delete',id,t,b FROM fts_src WHERE id=?",   // before the fts row (its text) goes
                           "DELETE FROM fts WHERE rowid=?", "DELETE FROM tags WHERE note_id=?", "DELETE FROM notes WHERE id=?",
                           "DELETE FROM links WHERE src_id=?", "DELETE FROM tasks WHERE note_id=?", "DELETE FROM meta WHERE note_id=?",
@@ -304,28 +322,31 @@ struct LibraryIndex::Impl {
             QSqlQuery d(db());
             d.prepare(sql);
             d.addBindValue(id);
-            d.exec();
+            if (!d.exec()) return fail(d.lastError().text());
         }
+        return true;
     }
-    void removeRow(const QString &path) {
+    bool removeRow(const QString &path) {
         ensureMaps();
         auto it = maps.idByPath.constFind(path);
-        if (it == maps.idByPath.constEnd()) return;
+        if (it == maps.idByPath.constEnd()) return true;
         qint64 id = it.value();
         dirtyName(path, maps.aliasesById.value(id));
-        removeRowById(id);
+        if (!removeRowById(id)) return false;
         QSqlQuery u(db());
         u.prepare("UPDATE links SET target_resolved=NULL, ambiguous=0 WHERE target_resolved=?");
         u.addBindValue(id);
-        u.exec();
+        if (!u.exec()) return fail(u.lastError().text());
         maps.remove(id);
+        return true;
     }
 
     // Returns 1 if the row was new, 0 if updated, -1 if the file vanished/unreadable.
     int upsert(const FileInfo &fi) {
         ensureMaps();
         QByteArray bytes;
-        if (!readAll(root + "/" + fi.relPath, &bytes, nullptr)) { removeRow(fi.relPath); return -1; }
+        QString readError;
+        if (!readAll(root + "/" + fi.relPath, &bytes, &readError)) { fail(readError); return -1; }
         NoteMeta m = extractMeta(QFileInfo(fi.relPath).completeBaseName(), bytes);
         NoteGraph g = analyzeNote(bytes);
         Frontmatter fm = parseFrontmatter(bytes);
@@ -336,26 +357,30 @@ struct LibraryIndex::Impl {
         bool isNew = old == maps.idByPath.constEnd();
         QVariant id = isNew ? QVariant() : QVariant(old.value());
         QStringList oldAliases;
-        if (!isNew) { oldAliases = maps.aliasesById.value(old.value()); removeRowById(id); maps.remove(old.value()); }
+        if (!isNew) {
+            oldAliases = maps.aliasesById.value(old.value());
+            if (!removeRowById(id)) return -1;
+            maps.remove(old.value());
+        }
         QSqlQuery ins(db());
         ins.prepare("INSERT INTO notes(id,path,title,folder,size,mtime,fileid,tags) VALUES(?,?,?,?,?,?,?,?)");
         for (const QVariant &v : {id, QVariant(fi.relPath), QVariant(m.title), QVariant(folder), QVariant(fi.size),
                                   QVariant(fi.mtimeMs), QVariant(fi.fileId), QVariant(m.tags.join(' '))})
             ins.addBindValue(v);
-        if (!ins.exec()) return -1;
+        if (!ins.exec()) { fail(ins.lastError().text()); return -1; }
         QVariant nid = ins.lastInsertId();
         QSqlQuery f(db());
         f.prepare("INSERT INTO fts(rowid,title,body,tags) VALUES(?,?,?,?)");
         for (const QVariant &v : {nid, QVariant(m.title), QVariant(body), QVariant(m.tags.join(' '))}) f.addBindValue(v);
-        f.exec();
+        if (!f.exec()) { fail(f.lastError().text()); return -1; }
         QSqlQuery fr(db());
         fr.prepare("INSERT INTO fts_raw(rowid,t,b) VALUES(?,?,?)");
         for (const QVariant &v : {nid, QVariant(m.title), QVariant(body)}) fr.addBindValue(v);
-        fr.exec();
+        if (!fr.exec()) { fail(fr.lastError().text()); return -1; }
         if (!m.tags.isEmpty()) {
             QSqlQuery tq(db());
             tq.prepare("INSERT INTO tags(note_id,tag) VALUES(?,?)");
-            for (const auto &t : m.tags) { tq.addBindValue(nid); tq.addBindValue(t); tq.exec(); }
+            for (const auto &t : m.tags) { tq.addBindValue(nid); tq.addBindValue(t); if (!tq.exec()) { fail(tq.lastError().text()); return -1; } }
         }
         // aliases
         QStringList aliasLc;
@@ -366,7 +391,7 @@ struct LibraryIndex::Impl {
                 QString lc = a.toLower();
                 if (aliasLc.contains(lc)) continue;
                 aliasLc << lc;
-                aq.addBindValue(nid); aq.addBindValue(a); aq.addBindValue(lc); aq.exec();
+                aq.addBindValue(nid); aq.addBindValue(a); aq.addBindValue(lc); if (!aq.exec()) { fail(aq.lastError().text()); return -1; }
             }
         }
         // frontmatter fields (one row per scalar / list item), capped
@@ -377,7 +402,7 @@ struct LibraryIndex::Impl {
             for (auto it = fm.fields.cbegin(); it != fm.fields.cend() && rows < 128; ++it)
                 for (const QString &v : it->items) {
                     if (rows++ >= 128) break;
-                    mq.addBindValue(nid); mq.addBindValue(it.key()); mq.addBindValue(v.left(1024)); mq.exec();
+                    mq.addBindValue(nid); mq.addBindValue(it.key()); mq.addBindValue(v.left(1024)); if (!mq.exec()) { fail(mq.lastError().text()); return -1; }
                 }
         }
         qint64 idn = nid.toLongLong();
@@ -396,13 +421,13 @@ struct LibraryIndex::Impl {
                 lq.addBindValue(r.state == Resolution::Resolved ? QVariant(maps.idByPath.value(r.path)) : QVariant());
                 lq.addBindValue(r.state == Resolution::Ambiguous ? 1 : 0);
                 lq.addBindValue(l.anchor); lq.addBindValue(l.alias); lq.addBindValue(l.kindName()); lq.addBindValue(l.line); lq.addBindValue(l.context);
-                lq.exec();
+                if (!lq.exec()) { fail(lq.lastError().text()); return -1; }
             }
         }
         if (!g.tasks.isEmpty()) {
             QSqlQuery tq(db());
             tq.prepare("INSERT INTO tasks(note_id,line,done,text) VALUES(?,?,?,?)");
-            for (const TaskItem &t : g.tasks) { tq.addBindValue(nid); tq.addBindValue(t.line); tq.addBindValue(t.done ? 1 : 0); tq.addBindValue(t.text.left(2000)); tq.exec(); }
+            for (const TaskItem &t : g.tasks) { tq.addBindValue(nid); tq.addBindValue(t.line); tq.addBindValue(t.done ? 1 : 0); tq.addBindValue(t.text.left(2000)); if (!tq.exec()) { fail(tq.lastError().text()); return -1; } }
         }
         return isNew ? 1 : 0;
     }
@@ -414,13 +439,15 @@ struct LibraryIndex::Impl {
         struct Row { qint64 id = 0, src = 0, dest = 0; int amb = 0; QString raw; };
         QList<Row> rows;
         auto collect = [&](QSqlQuery &q) {
+            if (q.lastError().isValid()) { fail(q.lastError().text()); return; }
             while (q.next()) rows.append({q.value(0).toLongLong(), q.value(1).toLongLong(), q.value(3).isNull() ? -1 : q.value(3).toLongLong(), q.value(4).toInt(), q.value(2).toString()});
+            if (q.lastError().isValid()) fail(q.lastError().text());
         };
         const char *cols = "SELECT id,src_id,target_raw,target_resolved,ambiguous FROM links";
         if (pendTails.size() + pendAliases.size() > 200) {
             QSqlQuery q(db());
             q.setForwardOnly(true);
-            q.exec(cols);
+            if (!q.exec(cols)) { fail(q.lastError().text()); return; }
             collect(q);
         } else {
             auto run = [&](const char *col, const QStringList &keys) {
@@ -430,7 +457,7 @@ struct LibraryIndex::Impl {
                     q.setForwardOnly(true);
                     q.prepare(QString("%1 WHERE %2 IN (%3)").arg(cols, col, QString("?,").repeated(part.size()).chopped(1)));
                     for (const auto &k : part) q.addBindValue(k);
-                    q.exec();
+                    if (!q.exec()) { fail(q.lastError().text()); return; }
                     collect(q);
                 }
             };
@@ -449,7 +476,7 @@ struct LibraryIndex::Impl {
             int amb = res.state == Resolution::Ambiguous ? 1 : 0;
             if (dest == r.dest && amb == r.amb) continue;
             up.addBindValue(dest < 0 ? QVariant() : QVariant(dest)); up.addBindValue(amb); up.addBindValue(r.id);
-            up.exec();
+            if (!up.exec()) { fail(up.lastError().text()); return; }
         }
     }
     QueryEngine &engine() { if (!qe) qe = std::make_unique<QueryEngine>(dbPath); return *qe; }
@@ -581,9 +608,34 @@ std::optional<SearchPage> doSearch(LibraryIndex::Impl &im, const IndexQuery &iq,
     q.addBindValue(iq.offset);
     if (!q.exec()) { page.error = q.lastError().text().isEmpty() ? QStringLiteral("search failed") : q.lastError().text(); return page; }
     int n = 0;
+    qsizetype accumulatedResultBytes = 0;
     while (q.next()) {
         if (latest && (++n & 15) == 0 && latest->load() != id) return std::nullopt;
+        if (iq.resultByteLimit > 0) {
+            qsizetype estimate = 512;
+            const auto addJsonString = [&estimate, &iq](const QString &value) {
+                if (estimate > iq.resultByteLimit || value.size() > (iq.resultByteLimit - estimate) / 6) return false;
+                estimate += value.size() * 6;
+                return true;
+            };
+            // JSON string escaping can expand each UTF-16 code unit to six ASCII bytes. Count
+            // tags as one source string, which also covers their serialized separators.
+            if (!addJsonString(q.value(0).toString()) || !addJsonString(q.value(1).toString())
+                || !addJsonString(q.value(2).toString()) || !addJsonString(q.value(5).toString())
+                || !addJsonString(q.value(6).toString())
+                || estimate > iq.resultByteLimit - accumulatedResultBytes) {
+                page.resultLimitExceeded = true;
+                return page;
+            }
+            accumulatedResultBytes += estimate;
+        }
         page.rows.append(rowFrom(q));
+    }
+    if (q.lastError().isValid()) {
+        page.rows.clear();
+        page.error = q.lastError().text().left(300);
+        if (page.error.isEmpty()) page.error = QStringLiteral("search failed while reading results");
+        return page;
     }
     if (page.rows.size() > iq.limit) { page.rows.removeLast(); page.hasMore = true; }
     if (latest && latest->load() != id) return std::nullopt;
@@ -605,32 +657,62 @@ struct SyncCtx {
 };
 } // namespace
 
+void LibraryIndex::postSyncFailure(QPointer<LibraryIndex> self, quint64 generation, QString error) {
+    if (!self) return;
+    QMetaObject::invokeMethod(self.data(), [self, generation, error = error.left(300)] {
+        if (!self || self->m_syncStatus.generation != generation
+            || self->m_gen->load() != generation) return;
+        self->m_syncStatus = {IndexSyncState::Unavailable, generation,
+                              error.isEmpty() ? QStringLiteral("index sync failed") : error};
+        emit self->syncStatusChanged(self->m_syncStatus);
+        emit self->syncFailed(generation, self->m_syncStatus.error);
+    }, Qt::QueuedConnection);
+}
+
 // Apply up to 32 entries per worker task, re-posting at Index priority so saves interleave.
 void LibraryIndex::syncChunk(std::shared_ptr<void> vctx) {
     auto c = std::static_pointer_cast<SyncCtx>(vctx);
     auto &job = *c->job;
     if (c->genp->load() != job.gen) return; // superseded by a newer sync/rebuild
-    c->impl->exec("BEGIN");
+    if (!c->impl->exec("BEGIN")) { postSyncFailure(c->self, job.gen, c->impl->failure); return; }
     for (int n = 0; n < 32 && job.pos < job.todo.size(); ++n, ++job.pos) {
         int r = c->impl->upsert(job.todo[job.pos]);
+        if (r < 0 || !c->impl->failure.isEmpty()) {
+            c->impl->exec("ROLLBACK");
+            postSyncFailure(c->self, job.gen, c->impl->failure);
+            return;
+        }
         if (r == 1) ++job.added; else if (r == 0) ++job.updated;
     }
     const bool last = job.pos >= job.todo.size();
     if (last) c->impl->flushResolve();
-    c->impl->exec("COMMIT");
+    if (!c->impl->failure.isEmpty() || !c->impl->exec("COMMIT")) {
+        const QString error = c->impl->failure;
+        c->impl->exec("ROLLBACK");
+        postSyncFailure(c->self, job.gen, error);
+        return;
+    }
     if (!last) { c->w->post(Worker::Index, [c] { syncChunk(c); }); return; }
     QPointer<LibraryIndex> s = c->self;
     quint64 gen = job.gen;
     int a = job.added, u = job.updated, r = job.removed;
-    if (s) QMetaObject::invokeMethod(s.data(), [s, gen, a, u, r] { if (s) { s->m_cache.clear(); emit s->synced(gen, a, u, r); } }, Qt::QueuedConnection);
+    if (s) QMetaObject::invokeMethod(s.data(), [s, gen, a, u, r] {
+        if (!s || s->m_gen->load() != gen || s->m_syncStatus.generation != gen) return;
+        s->m_cache.clear();
+        s->m_syncStatus = {IndexSyncState::Ready, gen, {}};
+        emit s->syncStatusChanged(s->m_syncStatus);
+        emit s->synced(gen, a, u, r);
+    }, Qt::QueuedConnection);
 }
 
 LibraryIndex::LibraryIndex(QString root, QString cacheDir, QObject *parent, Worker *worker)
     : QObject(parent), m_impl(std::make_shared<Impl>()), m_root(QDir::cleanPath(QFileInfo(root).absoluteFilePath())),
       m_worker(worker ? worker : &Worker::shared()), m_gen(std::make_shared<std::atomic<quint64>>(0)),
-      m_searchId(std::make_shared<std::atomic<quint64>>(0)), m_backId(std::make_shared<std::atomic<quint64>>(0)),
+      m_searchId(std::make_shared<std::atomic<quint64>>(0)), m_independentSearchId(std::make_shared<std::atomic<quint64>>(0)),
+      m_backId(std::make_shared<std::atomic<quint64>>(0)),
       m_taskId(std::make_shared<std::atomic<quint64>>(0)), m_queryId(std::make_shared<std::atomic<quint64>>(0)) {
     qRegisterMetaType<hn::core::SearchPage>();
+    qRegisterMetaType<hn::core::IndexSyncStatus>();
     qRegisterMetaType<hn::core::LinkPage>();
     qRegisterMetaType<hn::core::TaskPage>();
     qRegisterMetaType<hn::core::QueryResult>();
@@ -650,6 +732,8 @@ LibraryIndex::~LibraryIndex() {
 
 quint64 LibraryIndex::sync() {
     quint64 gen = ++*m_gen;
+    m_syncStatus = {IndexSyncState::Syncing, gen, {}};
+    emit syncStatusChanged(m_syncStatus);
     auto impl = m_impl;
     auto genp = m_gen;
     QPointer<LibraryIndex> self(this);
@@ -657,20 +741,29 @@ quint64 LibraryIndex::sync() {
     QString key = "sync:" + QString::number(quintptr(this), 16);
     w->post(Worker::Index, [=] {
         if (genp->load() != gen) return;
-        impl->open();
-        if (!impl->opened) return;
+        impl->failure.clear();
+        if (!impl->open()) { postSyncFailure(self, gen, impl->failure); return; }
         // Scan + diff against the DB, then apply in small chunks so saves can interleave.
         auto job = std::make_shared<SyncJob>();
         job->gen = gen;
         QStringList folders;
-        QList<FileInfo> disk = scanNotes(impl->root, &folders);
+        QList<FileInfo> disk;
+        QString scanError;
+        if (!scanNotes(impl->root, &disk, &folders, &scanError)) {
+            postSyncFailure(self, gen, scanError);
+            return;
+        }
         QHash<QString, FileInfo> known;
         {
             QSqlQuery q(impl->db());
-            q.exec("SELECT path,size,mtime,fileid FROM notes");
+            if (!q.exec("SELECT path,size,mtime,fileid FROM notes")) {
+                postSyncFailure(self, gen, q.lastError().text());
+                return;
+            }
             while (q.next()) known.insert(q.value(0).toString(), {q.value(0).toString(), q.value(1).toLongLong(), q.value(2).toLongLong(), q.value(3).toString()});
+            if (q.lastError().isValid()) { postSyncFailure(self, gen, q.lastError().text()); return; }
         }
-        impl->exec("BEGIN");
+        if (!impl->exec("BEGIN")) { postSyncFailure(self, gen, impl->failure); return; }
         QSet<QString> present;
         for (const auto &f : disk) {
             present.insert(f.relPath);
@@ -679,15 +772,20 @@ quint64 LibraryIndex::sync() {
             else if (it->size != f.size || it->mtimeMs != f.mtimeMs || it->fileId != f.fileId) job->todo << f;
         }
         for (auto it = known.cbegin(); it != known.cend(); ++it)
-            if (!present.contains(it.key())) { impl->removeRow(it.key()); ++job->removed; }
+            if (!present.contains(it.key())) { if (!impl->removeRow(it.key())) break; ++job->removed; }
         impl->exec("DELETE FROM folders");
         for (const auto &f : folders) {
             QSqlQuery q(impl->db());
             q.prepare("INSERT OR IGNORE INTO folders(path) VALUES(?)");
             q.addBindValue(f);
-            q.exec();
+            if (!q.exec()) { impl->fail(q.lastError().text()); break; }
         }
-        impl->exec("COMMIT");
+        if (!impl->failure.isEmpty() || !impl->exec("COMMIT")) {
+            const QString error = impl->failure;
+            impl->exec("ROLLBACK");
+            postSyncFailure(self, gen, error);
+            return;
+        }
         syncChunk(std::make_shared<SyncCtx>(SyncCtx{impl, genp, job, self, w}));
     }, key);
     return gen;
@@ -765,6 +863,32 @@ quint64 LibraryIndex::search(const IndexQuery &q) {
                 emit s->searchFinished(p);
             }, Qt::QueuedConnection);
     }, "search:" + QString::number(quintptr(this), 16));
+    return id;
+}
+
+quint64 LibraryIndex::searchIndependent(const IndexQuery &q, std::function<void(SearchPage)> completion) {
+    const quint64 id = ++*m_independentSearchId;
+    if (!completion) return id;
+    if (m_syncStatus.state != IndexSyncState::Ready) {
+        SearchPage page;
+        page.id = id;
+        page.error = m_syncStatus.state == IndexSyncState::Unavailable && !m_syncStatus.error.isEmpty()
+            ? m_syncStatus.error : QStringLiteral("index is not ready");
+        QPointer<LibraryIndex> self(this);
+        QMetaObject::invokeMethod(this, [self, page = std::move(page), completion = std::move(completion)]() mutable {
+            if (self) completion(std::move(page));
+        }, Qt::QueuedConnection);
+        return id;
+    }
+    auto impl = m_impl;
+    QPointer<LibraryIndex> self(this);
+    m_worker->post(Worker::Index, [impl, q, id, self, completion = std::move(completion)]() mutable {
+        auto result = doSearch(*impl, q, id, nullptr).value_or(SearchPage{});
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, result = std::move(result), completion = std::move(completion)]() mutable {
+            if (self) completion(std::move(result));
+        }, Qt::QueuedConnection);
+    });
     return id;
 }
 

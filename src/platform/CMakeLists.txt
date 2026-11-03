@@ -1,7 +1,8 @@
 add_library(hn_platform STATIC
-  instance_transport.cpp hyprland_ipc.cpp window_identity.cpp window_placement.cpp
+  instance_transport.cpp read_service.cpp hyprland_ipc.cpp window_identity.cpp window_placement.cpp
   tray_controller.cpp autostart.cpp
   include/hn/platform/instance_transport.h include/hn/platform/hyprland_ipc.h
+  include/hn/platform/read_service.h
   include/hn/platform/tray_controller.h)
 add_library(hn::platform ALIAS hn_platform)
 target_include_directories(hn_platform PUBLIC include)

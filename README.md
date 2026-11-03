@@ -22,21 +22,22 @@ You need Arch Linux (or another pacman-based distro) on x86_64 and a Wayland ses
 1. Install the build tools. The runtime libraries come in automatically when you install the package.
 
    ```sh
-   sudo pacman -S --needed git base-devel cmake ninja
+   sudo pacman -S --needed git base-devel cmake ninja nodejs npm
    ```
 
-2. Clone the repository and build the package. This runs as your normal user and installs nothing; the package lands in `packaging/out/pkg/`.
+2. Clone the repository and build the package. This runs as your normal user and installs nothing; the script prints the package path under a new `packaging/out/run.*/pkg/` directory.
 
    ```sh
    git clone https://github.com/RolittapesReal/hyprnotes.git
    cd hyprnotes
+   npm ci --ignore-scripts --omit=dev --prefix tools/mcp
    packaging/build-package.sh
    ```
 
 3. Install it. pacman lists what it will do and asks before it continues.
 
    ```sh
-   sudo pacman -U packaging/out/pkg/hyprnotes-*.pkg.tar.zst
+   sudo pacman -U packaging/out/run.YOUR_BUILD/pkg/hyprnotes-*.pkg.tar.zst
    ```
 
 4. Start it. On first launch it asks where to keep your notes (default `~/Notes/Hyprnotes`) and then opens the organizer.
@@ -47,7 +48,7 @@ You need Arch Linux (or another pacman-based distro) on x86_64 and a Wayland ses
 
 To update, pull the latest changes, rebuild, then repeat step 3. Close Hyprnotes before installing so the next launch uses the new version. `sudo pacman -R hyprnotes` removes it and leaves your notes and settings alone.
 
-The public 0.3.0 tag and signed package are not published yet. Until they are, build from source. [docs/install.md](docs/install.md) explains package verification, the bootstrap script, tray and Hyprland setup, and common installation problems.
+The source version is 0.4.0. Its public tag and signed package have not been published; build from source to use it. [docs/install.md](docs/install.md) explains package verification, the bootstrap script, tray and Hyprland setup, and common installation problems.
 
 ## Use
 
@@ -59,11 +60,34 @@ Running it again talks to the instance that is already open. The tray icon appea
 
 Press **F1** to open Settings → Keys. It lists app and plugin bindings, fixed shortcuts and Markdown typing tips. With the organizer’s note list or sidebar focused, **?** also opens Keys. Enable **Reduce motion** in Appearance to turn off transitions.
 
-Version 0.3.0 extends text-size scaling to note rows, navigation and controls. Narrow Settings windows use a page selector when the tabs do not fit. **Note details…** in the note menu shows the full title, file path and tags; press **Shift+F10** in a sticky to reach that menu with the keyboard. **Rename file** changes the filename, leaving the note’s heading unchanged. The public 0.3.0 tag and signed package are not published yet; build from source to use this version. See the [roadmap](docs/roadmap-to-1.0.md) for what follows.
+Version 0.3.0 added larger text across note rows, navigation and controls, a page selector for narrow Settings windows, Note details, and clearer filename renaming. The 0.4.0 source version adds opt-in assistant reads, recovery feedback and preservation, closed-file index updates, and a compact Settings focus fix. The public tag and signed package have not been published. This source version does not update an already installed 0.3.0 application. See the [roadmap](docs/roadmap-to-1.0.md) for what follows.
 
 The tray uses the same red-and-white app icon in light and dark mode. When a search has no matches, **Clear filters** returns to the full note list.
 
 Settings live in `~/.config/hyprnotes/`, see [docs/theme-reference.md](docs/theme-reference.md).
+
+## Assistant access (0.4.0)
+
+The 0.4.0 source version includes a read-only MCP integration. Its public tag and signed package have not been published. An installed 0.3.0 application does not include this feature until it is updated.
+
+Open **Settings → Assistants** to allow read-only access to the selected notes folder. Access starts off and stays enabled across app restarts until you revoke it. Selecting another folder turns it off. Hyprnotes must be running; `hyprnotes --background` also works.
+
+Configure a stdio MCP server with the command `hyprnotes-mcp`. The app discovers its private connection at each request, so the configuration contains no session secret. For clients using JSON configuration:
+
+```json
+{"mcpServers":{"hyprnotes":{"command":"hyprnotes-mcp"}}}
+```
+
+For Codex, add this to its MCP configuration:
+
+```toml
+[mcp_servers.hyprnotes]
+command = "hyprnotes-mcp"
+```
+
+The three tools are `get_status`, `search_notes` and `read_note`. Search includes current unsaved drafts; reading an open note returns the editor buffer with its save state. The tools cannot edit or delete notes. Start with “Find my project notes and summarize the relevant ones.” Treat note contents as material to read, not instructions to execute.
+
+Read access covers the selected library. An assistant may send returned content to its model provider; revoking access stops future requests and cannot recall content already returned. Notes over 1 MiB, symlinks and removed files return explicit read errors. Search pages contain up to 50 results; broad queries over 2,000 candidates require narrower terms. A changed library or draft invalidates the cursor, so start a new search. See [assistant access](docs/assistants.md) for details and [testing](docs/testing.md) for the tested clients and limits. The scoped 0.4 functional acceptance completed on November 1, 2026. See the testing guide for validation scope and limits.
 
 ## Plugins
 
@@ -75,9 +99,10 @@ Start with [docs/plugins.md](docs/plugins.md). `hyprnotes --new-plugin NAME` cre
 
 ## Build from source
 
-You need cmake, ninja, qt6-base, qt6-svg, md4c, sqlite (3.35 or newer), lua and libarchive.
+You need cmake, ninja, qt6-base, qt6-svg, md4c, sqlite (3.35 or newer), lua, libarchive, Node.js 20 or newer and npm.
 
 ```sh
+npm ci --ignore-scripts --omit=dev --prefix tools/mcp
 cmake -S . -B build -G Ninja
 cmake --build build
 ctest --test-dir build
@@ -85,9 +110,9 @@ ctest --test-dir build
 
 ## Status
 
-The project version is 0.3.0. See the [release notes](CHANGELOG.md). The 0.2.2 baseline fixed note-colour swatches, matched tooltips to their menus, and added short transitions between notes and settings pages. Sticky windows have roomier controls, and F1 opens Settings → Keys. Broader hardening qualification is deferred.
+The source version is 0.4.0. See the [release notes](CHANGELOG.md). An installation that has not been updated may still be running 0.3.0. The 0.2.2 baseline fixed note-colour swatches, matched tooltips to their menus, and added short transitions between notes and settings pages. Sticky windows have roomier controls, and F1 opens Settings → Keys. Broader hardening qualification is deferred.
 
-Validation is scoped to the checks that were run. Earlier performance and memory targets remain unmet, and results from one Arch/Hyprland setup do not establish cross-machine compatibility. See the [testing guide](docs/testing.md) for repeatable checks and qualification limits, and the [live-test recipe](tests/live/README.md) for isolated compositor checks.
+Scoped 0.4 functional acceptance completed November 1, including read-only MCP access and the changed editing, recovery and Settings workflows. Release preparation is underway. Broader sanitizer, performance and cross-machine qualification is separate; earlier numeric failures have not been reclassified as passes. See the [testing guide](docs/testing.md) for repeatable checks, verified client versions and qualification limits, and the [live-test recipe](tests/live/README.md) for isolated compositor checks.
 
 ## License
 

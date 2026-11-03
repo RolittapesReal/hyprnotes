@@ -274,6 +274,7 @@ private slots:
     void libraryWatch() {
         QDir().mkpath(abs("sub"));
         repo->watchLibrary();
+        QVERIFY(repo->libraryWatchComplete());
         QSignalSpy lib(repo.get(), &NoteRepository::libraryChanged);
         writeFile(abs("new.md"), "x");
         QVERIFY(lib.wait(3000));
@@ -291,6 +292,78 @@ private slots:
         writeFile(abs("fresh/z.md"), "z");
         QVERIFY(lib.wait(3000));
         QCOMPARE(lib.at(0).at(0).toString(), QString("fresh"));
+        QTRY_VERIFY_WITH_TIMEOUT(repo->isArmed("fresh/z.md"), 2000);
+    }
+    void libraryWatchTracksClosedFileEditsAndRearmsAfterReplacement() {
+        writeFile(abs("page.md"), "base");
+        repo->watchLibrary();
+        QTRY_VERIFY_WITH_TIMEOUT(repo->isArmed("page.md"), 2000);
+        QSignalSpy changed(repo.get(), &NoteRepository::libraryChanged);
+
+        writeFile(abs("page.md"), "in-place edit");
+        QTRY_VERIFY_WITH_TIMEOUT(!changed.isEmpty(), 3000);
+        QCOMPARE(changed.last().at(0).toString(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(repo->isArmed("page.md"), 2000);
+
+        changed.clear();
+        replaceAtomically(abs("page.md"), "atomic replacement");
+        QTRY_VERIFY_WITH_TIMEOUT(!changed.isEmpty(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(repo->isArmed("page.md"), 2000);
+
+        changed.clear();
+        writeFile(abs("page.md"), "edit after atomic replacement");
+        QTRY_VERIFY_WITH_TIMEOUT(!changed.isEmpty(), 3000);
+    }
+    void libraryWatchReportsChangedFilePathForTargetedIndexRefresh() {
+        writeFile(abs("page.md"), "original text");
+        repo->watchLibrary();
+        QSignalSpy filesChanged(repo.get(), &NoteRepository::libraryFileChanged);
+
+        writeFile(abs("page.md"), "modified text");
+        QTRY_COMPARE_WITH_TIMEOUT(filesChanged.size(), 1, 3000);
+        QCOMPARE(filesChanged.first().at(0).toString(), QString("page.md"));
+    }
+    void sessionUnwatchPreservesLibraryWatchAndLibraryDisablePreservesSessionWatch() {
+        writeFile(abs("closed.md"), "closed baseline");
+        writeFile(abs("open.md"), "open baseline");
+        repo->read("open.md");
+        repo->watchLibrary();
+        repo->watch("open.md");
+        repo->unwatch("open.md");
+        QVERIFY(repo->isArmed("open.md")); // library tracking survives session teardown
+
+        repo->read("open.md"); // restore the session's baseline after unwatch dropped idle state
+        repo->watch("open.md");
+        repo->watchLibrary(false);
+        QVERIFY(!repo->libraryWatchComplete());
+        QVERIFY(repo->isArmed("open.md")); // session tracking survives library-watch disable
+        QVERIFY(!repo->isArmed("closed.md"));
+
+        QSignalSpy libraryChanged(repo.get(), &NoteRepository::libraryChanged);
+        QSignalSpy externalChanged(repo.get(), &NoteRepository::externalChange);
+        writeFile(abs("closed.md"), "closed changed with library watch disabled");
+        QTest::qWait(120);
+        QCOMPARE(libraryChanged.size(), 0);
+
+        writeFile(abs("open.md"), "open changed with session watch enabled");
+        QTRY_COMPARE_WITH_TIMEOUT(externalChanged.size(), 1, 3000);
+        QCOMPARE(libraryChanged.size(), 0);
+    }
+    void libraryWatchCanWatchTheSelectedRootThroughAnAlias() {
+        writeFile(abs("inside.md"), "inside");
+        QVERIFY(QDir().mkpath(m_state.path()));
+        const QString alias = m_state.filePath("notes-alias");
+        QVERIFY(QFile::link(m_root.path(), alias));
+        NoteRepository aliasRepo(alias, m_state.filePath("alias-recovery"));
+        aliasRepo.watchLibrary();
+        QVERIFY(aliasRepo.libraryWatchComplete());
+        QVERIFY(aliasRepo.isArmed("inside.md"));
+    }
+    void libraryWatchOfMissingRootIsIncomplete() {
+        const QString missing = m_state.filePath("missing-library");
+        NoteRepository missingRepo(missing, m_state.filePath("missing-recovery"));
+        missingRepo.watchLibrary();
+        QVERIFY(!missingRepo.libraryWatchComplete());
     }
     void renameAndRemove() {
         QString a = repo->create("", "A", "text");

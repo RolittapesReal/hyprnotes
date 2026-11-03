@@ -2,6 +2,9 @@
 #include "hn/core/library_index.h"
 #include "hn/core/worker.h"
 #include <QtTest>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QThread>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -31,6 +34,135 @@ class IndexTest : public QObject {
         return true;
     }
 private slots:
+    void syncStatusStartsNotStartedAndCompletesReady() {
+        writeFile(abs("ready.md"), "# Ready\n");
+        auto idx = newIndex();
+        QCOMPARE(idx->syncStatus().state, IndexSyncState::NotStarted);
+        QSignalSpy status(idx.get(), &LibraryIndex::syncStatusChanged);
+        QSignalSpy synced(idx.get(), &LibraryIndex::synced);
+        const quint64 generation = idx->sync();
+        QCOMPARE(idx->syncStatus().state, IndexSyncState::Syncing);
+        QCOMPARE(idx->syncStatus().generation, generation);
+        QTRY_COMPARE_WITH_TIMEOUT(idx->syncStatus().state, IndexSyncState::Ready, 5000);
+        QCOMPARE(idx->syncStatus().generation, generation);
+        QVERIFY(synced.count() == 1);
+        QVERIFY(status.count() >= 2);
+    }
+    void failedIndexOpenCompletesUnavailable() {
+        const QString blockedCache = abs("cache-file");
+        writeFile(blockedCache, "not a directory");
+        auto idx = std::make_unique<LibraryIndex>(m_root.path(), blockedCache);
+        QSignalSpy failed(idx.get(), &LibraryIndex::syncFailed);
+        QSignalSpy synced(idx.get(), &LibraryIndex::synced);
+        const quint64 generation = idx->sync();
+        QTRY_COMPARE_WITH_TIMEOUT(idx->syncStatus().state, IndexSyncState::Unavailable, 5000);
+        QCOMPARE(idx->syncStatus().generation, generation);
+        QVERIFY(!idx->syncStatus().error.trimmed().isEmpty());
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.at(0).at(0).toULongLong(), generation);
+        QCOMPARE(synced.count(), 0);
+    }
+    void failedSyncSqlDoesNotReportReady() {
+        writeFile(abs("sql.md"), "# Before\n");
+        auto idx = newIndex();
+        QSignalSpy synced(idx.get(), &LibraryIndex::synced);
+        const quint64 first = idx->sync();
+        QTRY_COMPARE_WITH_TIMEOUT(idx->syncStatus().state, IndexSyncState::Ready, 5000);
+        QCOMPARE(idx->syncStatus().generation, first);
+        QCOMPARE(synced.count(), 1);
+
+        const QString connection = "index-test-break-schema";
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connection);
+            db.setDatabaseName(idx->databasePath());
+            QVERIFY(db.open());
+            QSqlQuery drop(db);
+            QVERIFY(drop.exec("DROP TABLE fts_raw"));
+            drop = QSqlQuery();
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(connection);
+
+        writeFile(abs("sql.md"), "# After changed\n");
+        QSignalSpy failed(idx.get(), &LibraryIndex::syncFailed);
+        const quint64 second = idx->sync();
+        QTRY_COMPARE_WITH_TIMEOUT(idx->syncStatus().state, IndexSyncState::Unavailable, 5000);
+        QCOMPARE(idx->syncStatus().generation, second);
+        QVERIFY(!idx->syncStatus().error.isEmpty());
+        QCOMPARE(synced.count(), 1);
+        QCOMPARE(failed.count(), 1);
+    }
+    void supersededSyncCannotOverwriteCurrentStatus() {
+        writeFile(abs("generation.md"), "# Generation\n");
+        auto idx = newIndex();
+        QSignalSpy synced(idx.get(), &LibraryIndex::synced);
+        const quint64 oldGeneration = idx->sync();
+        const quint64 currentGeneration = idx->sync();
+        QVERIFY(currentGeneration > oldGeneration);
+        QTRY_COMPARE_WITH_TIMEOUT(idx->syncStatus().state, IndexSyncState::Ready, 5000);
+        QCOMPARE(idx->syncStatus().generation, currentGeneration);
+        QCOMPARE(synced.count(), 1);
+        QCOMPARE(synced.first().first().toULongLong(), currentGeneration);
+    }
+    void independentSearchDoesNotSupersedeOrganizerSearchAndCompletesOnGuiThread() {
+        writeFile(abs("alpha.md"), "# Alpha\n\nalpha result\n");
+        writeFile(abs("beta.md"), "# Beta\n\nbeta result\n");
+        auto idx = newIndex();
+        const quint64 generation = idx->sync();
+        QTRY_COMPARE_WITH_TIMEOUT(idx->syncStatus().state, IndexSyncState::Ready, 5000);
+        QCOMPARE(idx->syncStatus().generation, generation);
+        QSignalSpy organizer(idx.get(), &LibraryIndex::searchFinished);
+        bool independentCalled = false;
+        bool onGuiThread = false;
+        SearchPage independentPage;
+        const auto independentId = idx->searchIndependent({.text = "beta"}, [&](SearchPage page) {
+            independentCalled = true;
+            onGuiThread = QThread::currentThread() == idx->thread();
+            independentPage = std::move(page);
+        });
+        const auto organizerId = idx->search({.text = "alpha"});
+        QTRY_VERIFY_WITH_TIMEOUT(independentCalled, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(organizer.count(), 1, 5000);
+        QCOMPARE(independentPage.id, independentId);
+        QVERIFY(independentPage.error.isEmpty());
+        QCOMPARE(independentPage.rows.size(), 1);
+        QCOMPARE(independentPage.rows.first().relPath, QString("beta.md"));
+        QVERIFY(onGuiThread);
+        QCOMPARE(organizer.at(0).at(0).value<SearchPage>().id, organizerId);
+        QCOMPARE(organizer.at(0).at(0).value<SearchPage>().rows.first().relPath, QString("alpha.md"));
+    }
+    void independentSearchCompletesWithIndexError() {
+        const QString blockedCache = abs("cache-error-file");
+        writeFile(blockedCache, "not a directory");
+        auto idx = std::make_unique<LibraryIndex>(m_root.path(), blockedCache);
+        const auto generation = idx->sync();
+        QTRY_COMPARE_WITH_TIMEOUT(idx->syncStatus().state, IndexSyncState::Unavailable, 5000);
+        QCOMPARE(idx->syncStatus().generation, generation);
+        bool called = false;
+        SearchPage result;
+        idx->searchIndependent({.text = "anything"}, [&](SearchPage page) { called = true; result = std::move(page); });
+        QTRY_VERIFY_WITH_TIMEOUT(called, 5000);
+        QVERIFY(!result.error.isEmpty());
+        QVERIFY(result.rows.isEmpty());
+    }
+    void newerIndependentSearchesAndOrganizerSearchAreIndependent() {
+        writeFile(abs("first.md"), "# First\n\nfirst marker\n");
+        writeFile(abs("second.md"), "# Second\n\nsecond marker\n");
+        auto idx = newIndex();
+        idx->sync();
+        QTRY_COMPARE_WITH_TIMEOUT(idx->syncStatus().state, IndexSyncState::Ready, 5000);
+        QSignalSpy organizer(idx.get(), &LibraryIndex::searchFinished);
+        QHash<quint64, SearchPage> independent;
+        const auto firstId = idx->searchIndependent({.text = "first"}, [&](SearchPage page) { independent.insert(page.id, page); });
+        const auto secondId = idx->searchIndependent({.text = "second"}, [&](SearchPage page) { independent.insert(page.id, page); });
+        const auto organizerId = idx->search({.text = "first"});
+        QTRY_VERIFY_WITH_TIMEOUT(independent.contains(firstId) && independent.contains(secondId), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(organizer.count(), 1, 5000);
+        QCOMPARE(independent.value(firstId).rows.first().relPath, QString("first.md"));
+        QCOMPARE(independent.value(secondId).rows.first().relPath, QString("second.md"));
+        QCOMPARE(organizer.first().first().value<SearchPage>().id, organizerId);
+        QCOMPARE(organizer.first().first().value<SearchPage>().rows.first().relPath, QString("first.md"));
+    }
     void sqliteMinimumVersionIsEnforced() {
         QVERIFY(hn::core::sqliteVersionSupported("3.35.0"));
         QVERIFY(hn::core::sqliteVersionSupported("3.53.4"));

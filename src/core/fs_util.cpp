@@ -135,4 +135,38 @@ QList<FileInfo> scanNotes(const QString &root, QStringList *folders) {
     return out;
 }
 
+bool scanNotes(const QString &root, QList<FileInfo> *notes, QStringList *folders, QString *err) {
+    if (!notes) { if (err) *err = QStringLiteral("invalid scan output"); return false; }
+    const QFileInfo rootInfo(root);
+    if (!rootInfo.exists() || !rootInfo.isDir() || !rootInfo.isReadable()) {
+        if (err) *err = QStringLiteral("library root is missing or unreadable");
+        return false;
+    }
+    notes->clear();
+    if (folders) folders->clear();
+    QDir rootDir(root);
+    QDirIterator it(root, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo fi = it.fileInfo();
+        const QString rel = rootDir.relativeFilePath(fi.filePath());
+        if (fi.isDir()) {
+            if (!fi.isReadable()) {
+                if (err) *err = QStringLiteral("library folder is unreadable: %1").arg(rel);
+                notes->clear();
+                return false;
+            }
+            if (folders) folders->append(rel);
+        } else if (rel.endsWith(".md", Qt::CaseInsensitive)) {
+            if (!fi.isReadable()) {
+                if (err) *err = QStringLiteral("note is unreadable: %1").arg(rel);
+                notes->clear();
+                return false;
+            }
+            notes->append({rel, fi.size(), fi.lastModified().toMSecsSinceEpoch(), fileIdOf(fi.filePath())});
+        }
+    }
+    return true;
+}
+
 } // namespace hn::core

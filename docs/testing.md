@@ -2,13 +2,25 @@
 
 Use disposable notes and private HOME, XDG and HN directories when exercising the app. Keep generated builds, logs, screenshots and investigation reports out of product commits. Test source, fixtures, fuzz seeds and these instructions belong in the repository.
 
-The commands below are recipes; they do not say that a particular run passed. When recording a run, include the source revision, toolchain, failed or skipped cases, and whether it used Qt offscreen or a live compositor. Offscreen tests do not establish Wayland behavior.
+The commands below are recipes; they do not say that a particular run passed. When recording a run, include the source revision, toolchain, failed or skipped cases, and whether it used Qt offscreen or a live compositor. Offscreen results do not establish Wayland behavior.
 
-## Qualification limits
+## Current validation scope
 
-Scoped 0.3 UI acceptance and the Part A functional closeout do not establish full hardening qualification. The earlier ASan/LSan/UBSan aggregate was 87/88; a load-time assertion failed, though there was no sanitizer diagnostic. Historical TSan runs also had failing timing assertions. The recorded stress campaign failed PSS and performance gates. These remain failures. Narrowing the release scope did not turn them into passes.
+Scoped 0.4 functional acceptance completed on November 1, 2026. It covered assistant grant and revocation, saved and draft reads, paginated search, closed-file index updates, editing and save/reopen, recovery preservation, and the changed Settings workflows. The final focus fix passed both Settings suites (23 QtTest entries). A separate Wayland probe against matching source passed forward and reverse focus cycles at 14 and 32 px, plus both resize focus handoffs. The probe and preview ran as separate processes.
 
-Compositor results come from one Arch/Hyprland environment. Detailed source manifests, failed runs and audit histories are retained locally. They do not replace rerunning affected checks on a new source snapshot. Source-mode notes are preserved byte for byte; this does not establish general serializer idempotence. Emoji input coverage still has an expected failure. Large source-mode inputs can block the event loop.
+This acceptance was not a new full-repository, sanitizer, performance or cross-machine qualification. Earlier numeric performance and memory failures remain outside its scope; they have not been reclassified as passes. The 0.4.0-1 package was built locally and passed 54 package checks. Focused validation also passed 17 native test executables with 181 QtTest entries, and 14 Node tests (13 runtime checks and one app-backed MCP integration test), with no failures or skips. The integration test used a hand-encoded MCP peer with the SDK-server companion and a real app harness; it is separate from the earlier official SDK 2.4.0 compatibility check listed below. The checks cover the changed index, assistant read path, recovery, editor and Settings behavior; the index check was functional, not a performance run. The package has not been installed system-wide or published.
+
+## MCP compatibility
+
+The read-only companion was checked with the following clients in isolated profiles, without model turns or persistent client registration:
+
+| Client | Verified version | Scope |
+| --- | --- | --- |
+| Official MCP SDK client/server | 2.4.0 | Discovery, status, saved/draft reads, bounds, revocation and unavailable-app handling. |
+| Independent Python client | Standard-library implementation | Protocol 2025-06-18, status, exact reads and draft-aware search. |
+| Codex CLI | 0.160.1 | Status, exact reads and draft-aware search; its protocol revision was not exposed. |
+
+Only Node 26.11.1 was qualified in these runs; the companion declares Node 20 or newer. These results do not establish compatibility with every client or runtime. See [assistant access](assistants.md) for grant behavior, tool limits and deliberate symlink/missing-file restrictions. Concurrent hostile same-user pathname swaps and a live different-user peer rejection were not qualified.
 
 ## Ordinary build and tests
 
@@ -41,9 +53,7 @@ HN_SANITIZE_OUT="$PWD/build-sanitize-out" tests/sanitize/run.sh valgrind
 HN_SANITIZE_OUT="$PWD/build-sanitize-out" tests/sanitize/run.sh heap
 ```
 
-ThreadSanitizer needs an instrumented Qt to detect Qt-internal synchronization. The recorded runs build the product with `-DHN_SANITIZE=thread` against Qt 6.12 built with `-fsanitize=thread` (QtCore, Network, Gui, Widgets, Test, Sql, Concurrent and DBus). QtGui must use the same md4c as the system, version 0.6.0; otherwise Markdown editor tests fail for toolchain reasons.
-
-That setup uses two Qt-internal entries in `tests/sanitize/tsan.supp`: `QObjectPrivate::maybeSignalConnected` and `QHttpThreadDelegate::~QHttpThreadDelegate`. `tests/sanitize/tsan-controls.sh QT_PREFIX` checks them with Qt-only reproducers in `tests/sanitize/tsan_controls/`. The Qt races appear without the suppressions and disappear with them; separate races involving an `int`, a `std::string` and a lambda-capture destructor remain visible, with and without `ignore_interceptors_accesses`. Unsuppressed product reports are retained with the evidence.
+ThreadSanitizer needs an instrumented Qt to see Qt-internal synchronisation, so the recorded TSan runs build the product with `-DHN_SANITIZE=thread` against a Qt 6.12 built with `-fsanitize=thread` (QtCore, Network, Gui, Widgets, Test, Sql, Concurrent, DBus; its QtGui must be built against the same md4c as the system, 0.6.0, or the Markdown editor tests fail for toolchain reasons). `tests/sanitize/tsan.supp` has two Qt-internal entries for that setup (`QObjectPrivate::maybeSignalConnected`, `QHttpThreadDelegate::~QHttpThreadDelegate`); `tests/sanitize/tsan-controls.sh QT_PREFIX` proves, with Qt-only reproducers in `tests/sanitize/tsan_controls/`, that each entry hides a Qt defect and nothing of ours: the Qt-only programs are reported without the entries and silent with them, and an int, a `std::string` and a lambda-capture-destructor race are still reported with the file loaded (with and without `ignore_interceptors_accesses`). The unsuppressed product reports are kept with the evidence.
 
 Runner rebuilds sanitizer trees when needed. Valgrind and heap modes use the tools container and configure a container build. `all` runs all four stages. Test counts are guarded so empty or incomplete runs fail.
 
@@ -57,7 +67,7 @@ cmake --build build-cov
 tests/tools/coverage.sh
 ```
 
-The coverage runner rebuilds `build-cov`, clears old `.gcda` and report files, runs CTest in scratch HOME/XDG/HN directories, then collects line data and HTML/JSON reports. A failed test run still produces diagnostic coverage, but the command exits nonzero. The collector needs `gcov` and `gcovr`; install `gcovr` in a disposable Python virtual environment and add its `bin` directory to `PATH`, for example `python3 -m venv "$TMPDIR/hyprnotes-gcovr" && "$TMPDIR/hyprnotes-gcovr/bin/pip" install gcovr && PATH="$TMPDIR/hyprnotes-gcovr/bin:$PATH" tests/tools/coverage.sh`. Do not rely on pre-existing reports or machine-specific log paths.
+Coverage runner uses `build-cov`, rebuilds, clears old `.gcda` and report files, runs CTest in scratch HOME/XDG/HN directories, then collects line data and HTML/JSON reports. A failed test run still produces diagnostic coverage, but command exits nonzero. Collector needs `gcov` and `gcovr`; install `gcovr` in a disposable Python virtual environment and put that environment's `bin` directory on `PATH`, for example `python3 -m venv "$TMPDIR/hyprnotes-gcovr" && "$TMPDIR/hyprnotes-gcovr/bin/pip" install gcovr && PATH="$TMPDIR/hyprnotes-gcovr/bin:$PATH" tests/tools/coverage.sh`. Do not rely on pre-existing reports or machine-specific log paths.
 
 ## Fuzzing
 
@@ -69,7 +79,7 @@ cmake --build build-fuzz
 BUILD="$PWD/build-fuzz" tests/fuzz/run.sh 12
 ```
 
-The argument sets minutes per target. The runner keeps artifacts under the build tree, merges observed edge coverage without hit-count features, and checks corpus file and byte caps after merging. A short smoke run is not a full campaign. The Markdown target checks export/import/export stability; a separate check covers byte preservation when the editor selects Source mode. Neither establishes general semantic equivalence.
+The argument is minutes per target. The runner keeps artifacts under the build tree, merges observed edge coverage without hit-count features, and checks corpus file and byte caps after merging. A short smoke run is not a full campaign. The Markdown target separately checks export/import/export stability and byte preservation when the editor selects Source mode; neither establishes general semantic equivalence.
 
 ## Stress and chaos
 
@@ -79,8 +89,8 @@ cmake --build build-stress
 BUILD_DIR="$PWD/build-stress" OUT="$PWD/build-stress-results" CHAOS_MIN=120 tests/stress/run_all.sh
 ```
 
-The default stages include `repo_disk`, `app_soak` (20 minutes) and `chaos` (120 minutes). The runner redirects HOME, XDG and HN storage into temporary directories and removes session scratch on exit. `QUICK=1` shortens runs and is not valid for reporting. `SOAK_MIN` and `CHAOS_MIN` set durations. The `repo_disk` stage deletes only `hn-*` under `DISK_TMP`; point it at a dedicated scratch directory. A full run can take hours, so avoid overlapping it with measurements.
+Full default stages include `repo_disk`, `app_soak` (20 minutes), and `chaos` (120 minutes). The runner redirects HOME, XDG, and HN storage into temporary directories and removes session scratch on exit. `QUICK=1` shortens runs and is explicitly not valid for reporting. `SOAK_MIN` and `CHAOS_MIN` configure duration. `repo_disk` stage deletes only `hn-*` under `DISK_TMP`; point it at a dedicated scratch directory, not valuable data. Full run can take hours; avoid overlapping it with measurements.
 
 ## Live Wayland / Hyprland checks
 
-Follow [tests/live/README.md](../tests/live/README.md). The recipe uses a nested compositor, isolated app state and scoped cleanup. Live tests need an existing Wayland/Hyprland session and can be interrupted if the host display is lost. They are opt-in and are not covered by offscreen CTest.
+Follow [tests/live/README.md](../tests/live/README.md). It uses nested compositor, isolated app state, and scoped cleanup. Live tests require an existing Wayland/Hyprland session and can be invalidated by host display loss. They are opt-in and are not covered by offscreen CTest.

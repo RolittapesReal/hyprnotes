@@ -10,6 +10,7 @@
 #include <QMenu>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QWindow>
 
 using namespace apptest;
@@ -385,6 +386,125 @@ private slots:
         c2.handleAction(Action::ShowOrganizer);
         QCOMPARE(l2.read("d.md"), QByteArray("keep\n"));
         QVERIFY(c2.repo().recoverableDrafts().isEmpty());
+    }
+
+    void crash_recovery_offer_preserves_empty_conflict_external() {
+        Lib l;
+        l.write("conflict.md", "base\n");
+        l.write("unrelated.md", "leave this alone\n");
+        {
+            hn::core::NoteRepository repo(l.notes, l.state + "/recovery");
+            const auto snapshot = repo.read("conflict.md");
+            QVERIFY(snapshot.ok);
+            l.write("conflict.md", QByteArray());
+
+            QSignalSpy conflict(&repo, &hn::core::NoteRepository::conflict);
+            repo.save("conflict.md", "local draft\n", snapshot.revision);
+            QVERIFY(conflict.wait(5000));
+            QCOMPARE(conflict.size(), 1);
+            QCOMPARE(conflict.at(0).at(1).toByteArray(), QByteArray());
+            const auto drafts = repo.recoverableDrafts();
+            QCOMPARE(drafts.size(), 1);
+            QVERIFY(drafts.first().externalAvailable);
+            QCOMPARE(drafts.first().external, QByteArray());
+        }
+
+        auto options = l.opts();
+        options.recoveryPrompt = [](const QList<hn::core::RecoveryEntry> &) { return RecoveryChoice::Restore; };
+        AppController controller(options);
+        QVERIFY(controller.handleAction(Action::ShowOrganizer));
+        QVERIFY(controller.session("conflict.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(l.read("conflict.md"), QByteArray("local draft\n"), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.repo().recoverableDrafts().isEmpty(), 4000);
+
+        const QByteArray externalCopy = l.read("conflict (external copy).md");
+        QVERIFY2(externalCopy != QByteArray("<missing>"), "empty external version was not preserved as a note");
+        QCOMPARE(externalCopy, QByteArray());
+        QCOMPARE(l.read("unrelated.md"), QByteArray("leave this alone\n"));
+    }
+
+    void crash_recovery_missing_external_conflict_payload_blocks_restore() {
+        Lib l;
+        l.write("conflict.md", "base\n");
+        l.write("unrelated.md", "leave this alone\n");
+        {
+            hn::core::NoteRepository repo(l.notes, l.state + "/recovery");
+            const auto snapshot = repo.read("conflict.md");
+            QVERIFY(snapshot.ok);
+            l.write("conflict.md", "external version\n");
+
+            QSignalSpy conflict(&repo, &hn::core::NoteRepository::conflict);
+            repo.save("conflict.md", "local draft\n", snapshot.revision);
+            QVERIFY(conflict.wait(5000));
+            QCOMPARE(conflict.size(), 1);
+            QCOMPARE(conflict.at(0).at(1).toByteArray(), QByteArray("external version\n"));
+        }
+
+        const QString unresolved = l.state + "/recovery/unresolved";
+        const QStringList entries = QDir(unresolved).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        QCOMPARE(entries.size(), 1);
+        QVERIFY(QFile::remove(unresolved + "/" + entries.first() + "/external"));
+
+        auto options = l.opts();
+        options.recoveryPrompt = [](const QList<hn::core::RecoveryEntry> &) { return RecoveryChoice::Restore; };
+        AppController controller(options);
+        QSignalSpy errors(&controller, &AppController::errorOccurred);
+        QVERIFY(controller.handleAction(Action::ShowOrganizer));
+
+        QTRY_COMPARE_WITH_TIMEOUT(errors.size(), 1, 4000);
+        QVERIFY(!controller.session("conflict.md"));
+        QCOMPARE(l.read("conflict.md"), QByteArray("external version\n"));
+        QCOMPARE(l.read("conflict (external copy).md"), QByteArray("<missing>"));
+        QCOMPARE(l.read("unrelated.md"), QByteArray("leave this alone\n"));
+        const auto drafts = controller.repo().recoverableDrafts();
+        QCOMPARE(drafts.size(), 1);
+        QCOMPARE(drafts.first().local, QByteArray("local draft\n"));
+        QVERIFY(drafts.first().conflict);
+        QVERIFY(!drafts.first().externalAvailable);
+    }
+
+    void crash_recovery_copy_creation_failure_preserves_draft() {
+        Lib l;
+        l.write("folder/conflict.md", "base\n");
+        l.write("folder/unrelated.md", "leave this alone\n");
+        {
+            hn::core::NoteRepository repo(l.notes, l.state + "/recovery");
+            const auto snapshot = repo.read("folder/conflict.md");
+            QVERIFY(snapshot.ok);
+            l.write("folder/conflict.md", "external version\n");
+
+            QSignalSpy conflict(&repo, &hn::core::NoteRepository::conflict);
+            repo.save("folder/conflict.md", "local draft\n", snapshot.revision);
+            QVERIFY(conflict.wait(5000));
+            QCOMPARE(conflict.size(), 1);
+        }
+
+        const QString folder = l.notes + "/folder";
+        const auto originalPermissions = QFile::permissions(folder);
+        auto restorePermissions = qScopeGuard([&] { QFile::setPermissions(folder, originalPermissions); });
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+
+        auto options = l.opts();
+        options.recoveryPrompt = [](const QList<hn::core::RecoveryEntry> &) { return RecoveryChoice::Restore; };
+        AppController controller(options);
+        QSignalSpy errors(&controller, &AppController::errorOccurred);
+        QVERIFY(controller.handleAction(Action::ShowOrganizer));
+
+        if (auto *session = controller.session("folder/conflict.md"))
+            QTRY_COMPARE_WITH_TIMEOUT(session->state(), NoteSession::State::Failed, 4000);
+        QVERIFY(QFile::setPermissions(folder, originalPermissions));
+        QTest::qWait(100);
+
+        QTRY_COMPARE_WITH_TIMEOUT(errors.size(), 1, 4000);
+        QVERIFY(!controller.session("folder/conflict.md"));
+        QCOMPARE(l.read("folder/conflict.md"), QByteArray("external version\n"));
+        QCOMPARE(l.read("folder/conflict (external copy).md"), QByteArray("<missing>"));
+        QCOMPARE(l.read("folder/unrelated.md"), QByteArray("leave this alone\n"));
+        const auto drafts = controller.repo().recoverableDrafts();
+        QCOMPARE(drafts.size(), 1);
+        QCOMPARE(drafts.first().local, QByteArray("local draft\n"));
+        QVERIFY(drafts.first().conflict);
+        QVERIFY(drafts.first().externalAvailable);
     }
 
     void residency_without_usable_tray_exits_on_last_close() {

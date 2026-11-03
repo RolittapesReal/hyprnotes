@@ -6,6 +6,7 @@
 #include "hn/core/note_repository.h"
 #include "hn/platform/hyprland_ipc.h"
 #include "hn/platform/instance_transport.h"
+#include "hn/platform/read_service.h"
 #include "hn/platform/tray_controller.h"
 #include "hn/platform/window_identity.h"
 #include "hn/platform/window_placement.h"
@@ -15,6 +16,7 @@
 #include "note_state.h"
 #include "organizer_window.h"
 #include "plugin_service.h"
+#include "read_facade.h"
 #include "sticky_window.h"
 #include <QHash>
 #include <QObject>
@@ -30,6 +32,8 @@ namespace hn::app {
 
 class OrganizerWindow;
 class StickyWindow;
+class ReadSearch;
+class ReadDiscovery;
 
 enum class RecoveryChoice { Restore, Discard, Later };
 
@@ -38,6 +42,8 @@ struct ControllerOptions {
     QString configPath, stateDir, cacheDir, modsDir, modsEnabledPath;   // empty => hn::core::paths
     QString pluginsDir;                    // empty => $XDG_DATA_HOME/hyprnotes/plugins (beside modsDir when that is overridden)
     QString marketIndexUrl;                // empty => the production registry URL (tests inject a loopback server)
+    QString readServiceDescriptor;         // empty => no published discovery descriptor
+    QString readServiceEndpoint;           // empty => the read-only experiment service is not exposed
     hn::plugins::UrlPolicy marketUrlPolicy;   // empty => https only (tests allow loopback http)
     PluginHooks pluginHooks;               // test seams for the plugin dialogs (consent, prompt, confirm, pick)
     bool background = false;               // --background: nothing is opened or loaded eagerly
@@ -74,11 +80,17 @@ public:
     hn::core::NoteRepository &repo() { return *m_repo; }
     hn::core::LibraryIndex *index();               // lazy: created (and synced) on first use
     bool hasIndex() const { return bool(m_index); }
+    hn::core::IndexSyncStatus indexSyncStatus() const { return m_index ? m_index->syncStatus() : hn::core::IndexSyncStatus{}; }
     PluginService &plugins() { return *m_plugins; }
     hn::plugins::MarketClient &market();           // created on first call; nothing touches the network before the first request
     bool marketCreated() const { return bool(m_market); }
     bool marketNoticeAcknowledged() const;         // <stateDir>/market-notice-ack exists
     bool acknowledgeMarketNotice();                // false when the marker could not be written
+    ReadError setReadAccessEnabled(bool enabled);
+    ReadStatus readAccessStatus();
+    ReadResult readNoteForAssistant(const QString &relativePath);
+    QString readServiceCapability() const;
+    QString readServiceEndpoint() const;
     QString cacheDir() const { return m_cacheDir; }
     QString marketIndexUrl() const { return m_opt.marketIndexUrl.isEmpty() ? hn::plugins::MarketClient::defaultIndexUrl() : m_opt.marketIndexUrl; }
     hn::platform::TrayController *tray() { return m_tray.get(); }
@@ -168,6 +180,7 @@ signals:
     void exitRequested();
     void quitAborted(const QString &reason);
     void themeChanged();
+    void readAccessChanged();
     void notesChanged();                           // library content changed (create/rename/delete/save/copy)
     void noteOpened(const QString &rel);
     void noteClosed(const QString &rel);
@@ -212,6 +225,13 @@ private:
     void migrateLegacyPrefs(bool haveConfig);
     void rootChanged();
     QString renamedRelFor(const QString &rel, const QString &newTitle, QString *err) const;
+    void recordRecoveryFailure(const QString &message);
+    QString recoveryFeedbackText() const;
+    void dismissRecoveryNotice();
+    bool startReadService(QString *error = nullptr);
+    void stopReadService();
+    void revokeReadAccessForLibraryChange();
+    QJsonObject handleReadServiceRequest(const QJsonObject &request);
 
     ControllerOptions m_opt;
     LinkUpdateReport m_linkReport;
@@ -223,6 +243,10 @@ private:
     bool m_legacyPending = false;
     hn::theme::Theme m_theme;
     std::unique_ptr<hn::core::NoteRepository> m_repo;
+    std::unique_ptr<ReadFacade> m_readFacade;
+    std::unique_ptr<ReadSearch> m_readSearch;
+    std::unique_ptr<ReadDiscovery> m_readDiscovery;
+    std::unique_ptr<hn::platform::ReadService> m_readService;
     std::unique_ptr<hn::core::LibraryIndex> m_index;
     std::unique_ptr<hn::plugins::MarketClient> m_market;
     PluginService *m_plugins = nullptr;   // QObject child; deleted explicitly after the sessions
@@ -246,6 +270,8 @@ private:
     bool m_refreshing = false, m_refreshAgain = false;
     std::optional<bool> m_trayOverride;
     bool m_firstRun = false, m_sessionRestored = false, m_recoveryOffered = false;
+    QString m_recoveryFailureText;
+    int m_recoveryFailureCount = 0;
     bool m_quitting = false, m_exiting = false, m_organizerClosing = false;
     struct ShortcutHost { QPointer<QWidget> w; std::function<NoteSession *()> cur; };
     QList<ShortcutHost> m_shortcutHosts;

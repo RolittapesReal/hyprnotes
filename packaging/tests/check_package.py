@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """Verify a built hyprnotes .pkg.tar.zst: files, modes, leaks, desktop entry, icon sizes, ELF linkage.
-Usage: check_package.py [package]   (default: newest packaging/out/pkg/*.pkg.tar.zst)"""
-import configparser, glob, io, os, re, struct, subprocess, sys, tarfile
+Usage: check_package.py [package]   (default: newest packaging/out/run.*/pkg or legacy out/pkg package)"""
+import configparser, glob, io, json, os, re, struct, subprocess, sys, tarfile, tempfile
 
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-pkg = sys.argv[1] if len(sys.argv) > 1 else max(glob.glob(f"{root}/packaging/out/pkg/*.pkg.tar.zst"), key=os.path.getmtime)
+if len(sys.argv) > 1:
+    pkg = sys.argv[1]
+else:
+    candidates = glob.glob(f"{root}/packaging/out/run.*/pkg/*.pkg.tar.zst")
+    candidates += glob.glob(f"{root}/packaging/out/pkg/*.pkg.tar.zst")  # legacy output layout
+    if not candidates:
+        raise SystemExit("no package found under packaging/out/run.*/pkg or packaging/out/pkg")
+    pkg = max(candidates, key=os.path.getmtime)
 fails = []
 def check(ok, msg):
     print(("ok   " if ok else "FAIL ") + msg)
@@ -16,22 +23,37 @@ data = lambda n: tf.extractfile(mem[n]).read()
 files = {n for n, m in mem.items() if m.isfile() and not n.startswith(".")}
 
 want = ["usr/bin/hyprnotes", "usr/share/applications/hyprnotes.desktop", "usr/share/icons/hicolor/scalable/apps/hyprnotes.svg",
+        "usr/bin/hyprnotes-mcp", "usr/lib/hyprnotes/mcp/server.mjs", "usr/lib/hyprnotes/mcp/wire-client.mjs",
+        "usr/lib/hyprnotes/mcp/package.json", "usr/lib/hyprnotes/mcp/package-lock.json",
+        "usr/lib/hyprnotes/mcp/node_modules/@modelcontextprotocol/server/package.json",
+        "usr/lib/hyprnotes/mcp/node_modules/@modelcontextprotocol/core/package.json",
+        "usr/lib/hyprnotes/mcp/node_modules/zod/package.json",
         "usr/share/hyprnotes/themes/modernist-example.json", "usr/share/hyprnotes/autostart/hyprnotes.desktop",
         "usr/share/hyprnotes/hyprland/hyprnotes.conf", "usr/share/hyprnotes/hyprland/hyprnotes.lua",
         "usr/share/hyprnotes/examples/mods/uppercase-selection/uppercase_selection.c",
         "usr/include/hyprnotes/mod_api.h", "usr/share/hyprnotes/examples/plugins/word-count/plugin.json",
         "usr/share/doc/hyprnotes/plugins.md", "usr/share/doc/hyprnotes/plugin-api.md", "usr/share/doc/hyprnotes/README.md", "usr/share/doc/hyprnotes/install.md",
-        "usr/share/licenses/hyprnotes/LICENSE"]
+        "usr/share/doc/hyprnotes/assistants.md", "usr/share/licenses/hyprnotes/LICENSE"]
 for w in want: check(w in files, f"contains {w}")
+
+manifest = json.loads(data("usr/lib/hyprnotes/mcp/package.json"))
+lock = json.loads(data("usr/lib/hyprnotes/mcp/package-lock.json"))
+check(manifest.get("dependencies") == {"@modelcontextprotocol/server": "2.4.0", "zod": "4.6.7"},
+      "companion manifest pins official SDK 2.4.0 and zod 4.6.7")
+check(lock.get("packages", {}).get("node_modules/@modelcontextprotocol/server", {}).get("version") == "2.4.0"
+      and lock.get("packages", {}).get("node_modules/zod", {}).get("version") == "4.6.7",
+      "companion lockfile contains exact SDK and zod versions")
 
 # modes: executable 0755, everything else non-executable and not group/world writable
 check(mem["usr/bin/hyprnotes"].mode & 0o777 == 0o755, "usr/bin/hyprnotes mode 0755")
-bad = [n for n in files if n != "usr/bin/hyprnotes" and mem[n].mode & 0o133]
+check(mem["usr/bin/hyprnotes-mcp"].mode & 0o777 == 0o755, "usr/bin/hyprnotes-mcp mode 0755")
+executables = {"usr/bin/hyprnotes", "usr/bin/hyprnotes-mcp"}
+bad = [n for n in files if n not in executables and mem[n].mode & 0o133]
 check(not bad, f"non-binary files are 0644-style (bad: {bad})")
 check(all(m.uname == "root" and m.gname == "root" for m in mem.values()), "all entries owned by root")
 check(all(n == "usr" or n.startswith(("usr/", ".")) for n in mem), "everything under usr/")
-allowed_exec = {"usr/bin/hyprnotes"}
-check(not [n for n in files if n.startswith("usr/") and not n.startswith("usr/bin") and data(n)[:4] == b"\x7fELF"], "no stray ELF files")
+allowed_exec = executables
+check(not [n for n in files if n.startswith("usr/") and n not in allowed_exec and data(n)[:4] == b"\x7fELF"], "no stray ELF files")
 
 # leaks
 # docs may show example paths such as /home/me; everything else must be free of /home and build paths
@@ -40,9 +62,10 @@ host = re.compile(re.escape(os.path.expanduser("~").encode()) + rb"|/run/media")
 text_leaks = [n for n in files if n != "usr/bin/hyprnotes" and not n.endswith(".png")
               and (host if n.startswith("usr/share/doc/") else leak).search(data(n))]
 check(not text_leaks, f"no /home or build paths in data files (hits: {text_leaks})")
-ex = data("usr/bin/hyprnotes")
-bin_leaks = sorted({m.group(0) for m in re.finditer(rb"(/home/[\x21-\x7e]*|/run/media[\x21-\x7e]*|packaging/out[\x21-\x7e]*)", ex)})
-check(not bin_leaks, f"no /home or build path strings in the executable (hits: {bin_leaks[:5]})")
+for executable in sorted(executables):
+    ex = data(executable)
+    bin_leaks = sorted({m.group(0) for m in re.finditer(rb"(/home/[\x21-\x7e]*|/run/media[\x21-\x7e]*|packaging/out[\x21-\x7e]*)", ex)})
+    check(not bin_leaks, f"no /home or build path strings in {executable} (hits: {bin_leaks[:5]})")
 pkginfo = data(".PKGINFO").decode()
 check("/home" not in pkginfo and "/run/media" not in pkginfo, ".PKGINFO has no host paths")
 
@@ -69,10 +92,10 @@ check(b"<svg" in data("usr/share/icons/hicolor/scalable/apps/hyprnotes.svg"), "s
 check(re.search(r"^pkgname = hyprnotes$", pkginfo, re.M) and re.search(r"^arch = x86_64$", pkginfo, re.M), "PKGINFO name/arch")
 check(re.search(r"^license = MIT$", pkginfo, re.M), "PKGINFO license MIT")
 deps = set(re.findall(r"^depend = (\S+)", pkginfo, re.M))
-check({"qt6-base", "qt6-svg", "qt6-wayland", "md4c", "sqlite>=3.35"} <= deps, f"PKGINFO depends {sorted(deps)}")   # search needs SQLite 3.35+
-tmp = os.path.join(root, "packaging/out/check-hyprnotes"); open(tmp, "wb").write(ex)
-needed = re.findall(r"Shared library: \[(\S+)\]", subprocess.run(["readelf", "-d", tmp], capture_output=True, text=True).stdout)
-os.remove(tmp)
+check({"qt6-base", "qt6-svg", "qt6-wayland", "md4c", "sqlite>=3.35", "nodejs>=20"} <= deps, f"PKGINFO depends {sorted(deps)}")   # search needs SQLite 3.35+
+with tempfile.NamedTemporaryFile(prefix="hyprnotes-package-check-") as extracted:
+    extracted.write(data("usr/bin/hyprnotes")); extracted.flush()
+    needed = re.findall(r"Shared library: \[(\S+)\]", subprocess.run(["readelf", "-d", extracted.name], capture_output=True, text=True).stdout)
 check("libQt6Widgets.so.6" in needed and "libmd4c.so.0" in needed, f"NEEDED {needed}")
 check(not any("benchmark" in n or "experiments" in n for n in mem), "no benchmark/experiment files")
 

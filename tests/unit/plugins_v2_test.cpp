@@ -63,9 +63,9 @@ private slots:
         QVERIFY(rig.mgr->consent("late-scan", {}));
         QVERIFY(rig.mgr->trust()->setEnabled("late-scan", true));
         QVERIFY(rig.mgr->scan());
-        QCOMPARE(rig.logsOf("late-scan"), QStringList{"started:0.3.0"});
+        QCOMPARE(rig.logsOf("late-scan"), QStringList{"started:0.4.0"});
         QVERIFY(rig.mgr->scan());
-        QCOMPARE(rig.logsOf("late-scan"), QStringList{"started:0.3.0"});
+        QCOMPARE(rig.logsOf("late-scan"), QStringList{"started:0.4.0"});
     }
     void disabledPluginSettingsSurviveCacheRewriteAndRescan() {
         Rig rig;

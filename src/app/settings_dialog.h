@@ -18,6 +18,7 @@ class QTabWidget;
 class QTabBar;
 class QScreen;
 class QShowEvent;
+class QPlainTextEdit;
 
 namespace hn::app {
 
@@ -38,6 +39,7 @@ public:
     QCheckBox *motionBox() const { return m_motion; }
     static constexpr int kPluginsTab = 3;
     static constexpr int kKeysTab = 4;
+    static constexpr int kAssistantsTab = 5;
     PluginsPage *pluginsPage() const { return m_pluginsPage; }
     QTabWidget *tabs() const { return m_tabs; }
     void showTab(int i);
@@ -45,6 +47,8 @@ public:
     QLineEdit *folderEdit() const { return m_folder; }
     QComboBox *themeBox() const { return m_theme; }
     QPushButton *removeThemeButton() const { return m_removeTheme; }
+    QCheckBox *assistantsReadBox() const { return m_assistantsRead; }
+    QLabel *assistantsStatusLabel() const { return m_assistantsStatus; }
     QString note() const;
     bool importThemeFile(const QString &path);     // import + select + apply; result shown in the note line
     bool exportThemeTo(const QString &path);       // exports the selected theme
@@ -64,7 +68,9 @@ private:
     void refreshThemes(const QString &select);
     void fitAvailableScreen();
     void updatePageNavigation();
-    QWidget *tabAppearance(), *tabNotes(), *tabBehavior(), *tabKeys();
+    void refreshAssistantsAccess();
+    QString readAccessErrorText(ReadError error) const;
+    QWidget *tabAppearance(), *tabNotes(), *tabBehavior(), *tabKeys(), *tabAssistants();
     AppController *m_c;
     QComboBox *m_scheme, *m_theme;
     QPushButton *m_removeTheme;
@@ -72,6 +78,11 @@ private:
     QCheckBox *m_motion, *m_tray, *m_autostart;
     QLineEdit *m_folder;
     QLabel *m_note;
+    QCheckBox *m_assistantsRead = nullptr;
+    QLabel *m_assistantsLibrary = nullptr;
+    QLabel *m_assistantsStatus = nullptr;
+    QPlainTextEdit *m_assistantsConfig = nullptr;
+    QPlainTextEdit *m_assistantsInstructions = nullptr;
     QTableWidget *m_keys;
     QTabWidget *m_tabs;
     QComboBox *m_pageSelector = nullptr;

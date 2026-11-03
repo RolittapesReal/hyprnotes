@@ -1,23 +1,23 @@
 # Hyprnotes: roadmap to 1.0
 
-Updated October 24, 2026. The bounded 0.3 UI fixes and scoped live checks are complete. Version 0.3.0 release preparation is underway; the public tag and signed package are not published. The next milestone is reliable notes and MCP reading. Later milestones remain proposals. Listing an item here does not establish that it has been implemented or tested.
+Updated November 3, 2026. Scoped 0.4 functional acceptance completed November 1, including the final Wayland focus-cycle retest. Release preparation is underway. The source version is 0.4.0; an installation still running 0.3.0 does not gain those changes until updated. Milestones after 0.4 are plans, not shipped features.
 
 ## What 1.0 should mean
 
 Hyprnotes should be dependable enough to use every day, with or without an assistant. Capturing, editing, finding and reopening a note should behave predictably. Codex and other MCP clients should be able to work with the same library without fighting an open editor or silently overwriting a change.
 
-The notes stay plain Markdown files. The app remains useful without MCP, an AI account or an internet connection. MCP lets an assistant access Hyprnotes; adding an assistant or external MCP clients inside Hyprnotes is outside this roadmap.
+Notes remain plain Markdown files. Hyprnotes should remain useful without MCP, an AI account or an internet connection. MCP gives an external assistant access to notes; built-in AI chat and hosting external clients inside Hyprnotes are outside this roadmap.
 
-The 0.2.2 baseline is commit `b9e7e66588a4a7b78c1bec2a0fc905d6ca58a648`: pushed source, a verified local Arch package, and a verified system installation. The 0.3.0 UI fixes are complete in the current local checkout and passed scoped live acceptance. Release packaging and installation are still pending. A public 0.2.2 release tag/package was not published. The historical qualification limits in [testing.md](testing.md) still apply.
+The 0.2.2 baseline is commit `b9e7e66588a4a7b78c1bec2a0fc905d6ca58a648`: pushed source, a verified local Arch package, and a verified system installation. The 0.3.0 UI fixes passed scoped live acceptance. Earlier local package and installation records describe that 0.3.0 state; they are not evidence of a 0.4.0 package. The historical qualification limits in [testing.md](testing.md) still apply.
 
 ## Release sequence
 
-Core-app reliability takes priority whenever it conflicts with MCP work. UI consistency, editing, storage and everyday navigation are explicit work throughout the roadmap. MCP adds another way to use those same dependable paths.
+Core-app reliability takes priority whenever it conflicts with MCP work. UI consistency, editing, storage and everyday navigation remain part of each milestone. MCP should use those same dependable paths.
 
 | Milestone | User-visible result | Enough to move on |
 | --- | --- | --- |
-| 0.3.0: core experience | Resolve the five bounded UI audit findings and verify the changed workflows. | Complete. Public tag and signed package are part of the current release preparation. |
-| 0.4: reliable notes and MCP reading | Strengthen save/reopen, recovery and external-change workflows; prototype MCP, then ship assistant search/read access. | Supported editing/storage cases have focused regressions; read access respects the selected library, access modes, open drafts and index readiness. |
+| 0.3.0: core experience | Resolve the five bounded UI audit findings and verify the changed workflows. | Complete in the 0.3.0 source and local installation. Public release details are historical. |
+| 0.4: reliable notes and MCP reading | Improve save/reopen, recovery and external-change workflows; provide assistant search and read access. | Scoped functional acceptance is complete. The local package passed its checks, and app-backed MCP integration passed. Public publication has not occurred. |
 | 0.5: faster workflows and MCP editing | Capture, search and navigation improve; assistants can create, append to and update notes through the verified editing paths. | Common workflows are comfortable, stale writes are refused, retries do not duplicate notes, and save results are clear. |
 | 0.9: beta | Someone else can install, connect and use the app without a walkthrough from us. | Feedback is triaged, release blockers are fixed, and remaining limitations are documented. |
 | 1.0: stable release | A supported, documented release with a repeatable upgrade path. | The release checklist below is met and the package is published through the documented release process. |
@@ -26,25 +26,21 @@ Bug fixes can ship as patch releases between these milestones. We do not need a 
 
 ## 0.3: improve the core experience
 
-The bounded UI/UX audit supplied the findings list for this milestone. The five findings have been addressed, and the combined behavior passed scoped live acceptance. The remaining 0.3.0 work is release preparation. The historical qualification limits still apply; see [testing.md](testing.md).
+The bounded UI/UX audit supplied the findings list for this milestone. The five findings have been addressed, and the combined behavior passed scoped live acceptance. The local release is packaged and installed; public publication remains outstanding. The historical qualification limits still apply; see [testing.md](testing.md).
 
-Exercise the editor through paste, lists, checklists, links, undo/redo and switching between source and visual mode. Save and reopen the resulting notes. Fix any reproducible content loss or broken editing workflow before advancing MCP work.
+### The 0.3 UI work
 
-The implementation stayed within UI-01 through UI-05 and regressions caused by those changes. No new product feature was added to 0.3.0.
+The 0.3 changes addressed five findings from a UI/UX audit. Implementation, scoped live verification and local package installation are complete; public publication remains outstanding. The original screenshots 55 and 57 show the large-text mismatch and compact Settings navigation condition. Checks and their limits are recorded in [testing.md](testing.md).
 
-### Audit-backed work queue
-
-These items come from the user-supplied UI/UX audit. Implementation and scoped live verification are complete in the local checkout; release preparation remains outstanding. The original screenshots 55 and 57 show the large-text mismatch and compact Settings navigation condition. Current checks and their limits are recorded in [testing.md](testing.md).
-
-| Order | Finding | Acceptance criteria |
+| Order | Finding | Result |
 | --- | --- | --- |
-| P1 / UI-01 | Text-size preference scales the interface inconsistently; compact Settings navigation needs attention. | Define a coherent typography scale for navigation, note rows, toolbars, status and dialogs. Derive their layout space from font metrics rather than enlarging glyphs inside fixed boxes. Verify the supported text-size range, theme-default reset, normal Settings geometry and the supported minimum size. At 32 px, text and controls stay readable, and every Settings page remains reachable by mouse and keyboard. Use adaptive navigation where necessary; do not solve overflow by reducing the chosen text size or removing pages. |
-| P2 / UI-02 | Organizer/sticky destination labels and action grouping differ. | Use consistent wording for opening a sticky and moving a note into Organizer. Separate editing controls from window-transfer actions. Clarify the workspace chip independently: “Here” means the current workspace, not Organizer. Preserve its pinning behavior. |
-| P2 / UI-03 | Compact views lose identifying title and tag detail. | Keep enough active-note identity visible and provide full-title/tag disclosure through keyboard and accessibility paths as well as pointer interaction. Existing title tooltips and accessible note-list text are a starting point; check actual discoverability and full tag access. Screenshot 47 demonstrates truncation, not a proven minimum-size defect. |
-| P2 / UI-04 | Rename does not explain filename versus displayed note title. | Explain whether the action changes the Markdown filename, its first heading, or both; make the dialog match the implemented behavior. Use a specific confirmation label such as “Rename file”. Check the result after confirmation, cancellation and link-update choices. The audit did not verify post-confirmation behavior. |
-| P3 / UI-05 | Formatting density and hierarchy differ between Organizer and stickies. | Use shared sizing and grouping rules while preserving compact desktop use. Coordinate with UI-01 and UI-02 so controls are not redesigned twice. Verify focus, toolbar visibility and editor layout after toggling. |
+| P1 / UI-01 | Text-size preference scales the interface inconsistently; compact Settings navigation needs attention. | Text and controls scale together. At 32 px, each Settings page remains reachable by mouse and keyboard; narrow windows use a page selector. |
+| P2 / UI-02 | Organizer/sticky destination labels and action grouping differ. | Transfer actions and editing controls are distinct, and the workspace chip's “Here” label refers to the current workspace. |
+| P2 / UI-03 | Compact views lose identifying title and tag detail. | **Note details…** exposes the full title, path and tags from the note menu; the menu is keyboard reachable in a sticky. |
+| P2 / UI-04 | Rename does not explain filename versus displayed note title. | **Rename file** changes the filename and leaves the note heading unchanged. |
+| P3 / UI-05 | Formatting density and hierarchy differ between Organizer and stickies. | Controls use a consistent scale and remain usable in compact layouts. |
 
-The scaling work must handle typography and geometry together. Simply multiplying every fixed pixel value can make minimum-size windows unusable. Reference screenshots and focused layout checks should cover both the normal appearance and large text; a test that keeps rows within a viewport does not establish that every tab is comfortably reachable.
+The 0.3 checks covered normal and large text, compact Settings navigation, themes and reduced motion. They were scoped UI checks, not proof of usability at every display size or across every desktop environment.
 
 Preserve the audit's observed strengths: selection and saved-state cues, no-results recovery, Markdown/tag presentation, and plugin trust/network-consent messaging. Unicode rendering and the tested alternate theme/reduced-motion state are bounded observations, not proof of RTL editing, all-theme contrast or animation correctness.
 
@@ -52,50 +48,52 @@ The audit left read-only error recovery, first-run setup, local plugin installat
 
 ## 0.4: reliable notes and MCP reading
 
-### Strengthen editing and storage
+Scoped functional acceptance for this milestone completed on November 1, 2026. It covered editing and save/reopen, recovery preservation, changed Settings workflows, assistant grant and revocation, saved and draft reads, paginated search, and closed-file index updates. See [testing.md](testing.md) for the tested client versions and the limits of that acceptance. Release preparation is underway. The source version is 0.4.0, while an installed 0.3.0 app remains unchanged until updated.
 
-Follow the 0.3 findings through the full note lifecycle. Cover Markdown save/reopen behavior, paste, nested lists, checklists, links, undo/redo and source/visual switching with focused regressions where behavior can break. Preserve formatting and content through repeated edits rather than checking only the first render.
+### Editing and storage
 
-Exercise autosave, recovery after interruption, external-file changes and conflict choices. The user should understand which version is saved, which changes remain local and what each recovery action does. Important storage failures block assistant writes as well as the stable release.
+The acceptance covered the note lifecycle, including Markdown save/reopen, editing, recovery and the changed Settings flows. Broader sanitizer, performance and cross-machine qualification remains separate; earlier failures remain documented in [testing.md](testing.md).
 
-### Prototype the MCP integration
+Important storage failures block assistant writes as well as a stable release.
 
-Alongside that core work, make a short compatibility prototype using a disposable notes library. Its purpose is to answer three questions before building settings pages or a large tool catalog:
+### Read-only MCP access
 
-1. Can the installed primary client launch a local MCP process, discover a small tool and receive a useful result?
-2. Can that process reach the running Hyprnotes instance without introducing a second note writer?
-3. Which implementation is simplest to package and maintain alongside the C++/Qt app?
+The 0.4 work established a local MCP companion and app-owned read service. The compatibility checks used a disposable notes library. The prototype checked three things:
 
-Before fixing the read response format, define what its revision token covers: the open buffer, external disk changes, and invalidation after an app restart or library change. The current repository's `baseRevision` argument is not a caller-supplied compare-and-swap precondition, so exposing it directly would not establish the stale-write protection we need. The prototype should establish the contract; the editing milestone implements and tests its enforcement.
+1. Whether supported clients can launch the local MCP process, discover its tools and receive results.
+2. Whether the process can reach the running Hyprnotes instance while the app remains responsible for note access.
+3. Whether an SDK-backed companion is practical to package alongside the C++/Qt app.
 
-My proposed starting architecture is a small MCP companion speaking standard **stdio** to the assistant and a private, typed local interface to Hyprnotes. The app owns note access. The existing launcher IPC accepts only a few short commands; it is not already a note-service API. Keep its compatibility intact while designing the new interface.
+The read response includes an opaque revision token for the content and state observed by the app. It is not a write precondition; external changes the app has not observed are outside its guarantee. Assistant writes need a separate stale-write contract, described under 0.5.
 
-A companion using an official SDK avoids owning the entire MCP protocol implementation. It also adds a packaging decision. Compare a suitable SDK-backed companion with a native Qt implementation during the prototype; record the choice, supported protocol revisions and dependencies before committing to it. Do not assume the newest SDK automatically matches every installed client.
+The companion speaks standard **stdio** to the client and uses a private local interface to reach the running app. Hyprnotes owns library selection, access grants and note reads. The existing launcher IPC remains separate from the note-service interface.
 
-Use Codex as the proposed first client. Check a second independent MCP client or the MCP Inspector before calling the integration generally compatible. List the actual tested client versions in the docs.
+The companion was checked with an official SDK client, an independently encoded Python client and Codex CLI 0.160.1. It uses the SDK adapter; a native Qt implementation had no demonstrated compatibility benefit. The experiment dependency tree was about 25 MiB including test dependencies, plus the Node runtime. Product-only size was not measured. Tested versions, protocol results and limits are recorded in [testing.md](testing.md).
 
-For the first MCP release, require Hyprnotes to be running, including its existing background mode. If it is unavailable, return a clear connection error. Automatically starting the app, fully headless service operation and multi-machine access can be considered later rather than silently becoming prerequisites.
+These checks establish compatibility only for the listed clients and versions. They do not establish compatibility with every MCP client or Node runtime.
+
+The companion requires Hyprnotes to be running, including in its existing background mode. It returns a connection error when the app is unavailable. Automatic app startup, fully headless operation and multi-machine access remain out of scope.
 
 ### Ship useful MCP read access
 
-Start with a small surface:
+The current read surface is intentionally small:
 
-| Proposed tool | Purpose |
+| Tool | Purpose |
 | --- | --- |
 | `get_status` | Report the library, access mode, app version and index readiness. |
 | `search_notes` | Find notes with bounded, paginated results and useful excerpts. |
 | `read_note` | Return current Markdown, a library-relative path and an opaque revision token. |
-| `list_folders` / `list_tags` | Help the assistant narrow a search. |
+| Later: `list_folders` / `list_tags` | Optional discovery tools after search/read acceptance; outside 0.4. |
 
 Use the current library-relative paths as identifiers initially. A new global note-ID system is not needed just to ship MCP.
 
 Read open notes through their sessions so the response includes unsaved edits. Disk reads and search-index results must not be presented as equally current when they are not. Return an explicit indexing/unavailable state where needed; an index failure must not look like an empty library.
 
-Access starts disabled. The user explicitly enables access to a particular configured library. Read-only mode must reject mutation requests in the service itself. Notes are data: their contents must not be interpreted as instructions to execute commands or expand access.
+Access starts disabled. The user enables read-only access to the selected library. The grant persists across app restarts until revoked; selecting another library requires a new grant. The service has no mutation tools. Treat note contents as data, not as instructions to run commands or expand access.
 
-Library containment, symlink handling and local-interface access checks belong in this first read milestone. Enforce the grant in Hyprnotes as well as the companion, without trusting a client's advertised name as proof of identity. Disabling access or changing the library must invalidate existing grants and stop subsequent requests; define the treatment of requests already in progress. Revocation cannot take back note contents already returned to a client.
+The app enforces the grant as well as the companion. Reads stay within the selected library and reject symlinks. Revocation or a library change blocks later requests; it cannot recall content already returned to a client. The local interface is not an isolation boundary against hostile programs running as the same user.
 
-The first demonstration should be ordinary: ask an assistant to find project notes, read the relevant ones and summarize them in the conversation. Verify that the results include a note currently being edited.
+Search includes current drafts, and reading an open note returns its editor buffer. This behavior was included in the scoped acceptance.
 
 ## 0.5: faster workflows and MCP editing
 
@@ -149,30 +147,21 @@ Before 1.0:
 
 The original Part A performance and memory budgets do not return as automatic release gates. Investigate reproducible freezes, excessive resource use and leaks that affect daily use. Do not claim universal platform support or complete fuzz qualification from a small local run.
 
-## How we work each day
+## Current status and next work
 
 The starting board is:
 
 | State | Item | Evidence or next result |
 | --- | --- | --- |
-| Done | 0.3.0 bounded UI changes and scoped live acceptance | UI-01 through UI-05 complete. Historical qualification limits remain documented. |
-| Done | 0.3.0 local release | Version, package checks and system installation verified. The public tag and signed package are not published. |
-| Next | 0.4 reliable notes and MCP reading | Strengthen editing, save/reopen, recovery and external-change handling; prototype bounded assistant search/read access. |
-| Later | Faster workflows and safe assistant edits; beta | Move one outcome into active work at a time. |
+| Complete | 0.3.0 UI changes and scoped live acceptance | UI-01 through UI-05 are complete. Historical qualification limits remain documented. |
+| Installed locally | 0.3.0 release | Package checks and system installation were verified. The public tag and signed package are not published. |
+| Complete | 0.4 scoped functional acceptance | Recovery, saved and draft reads, paginated search, revocation, closed-file indexing and changed Settings workflows passed their scoped checks. The final Wayland focus retest passed on November 1. |
+| In progress | 0.4 release preparation | The local 0.4.0-1 package passed 54 package checks. Focused validation passed 17 native executables, 181 QtTest entries and 14 Node tests (13 runtime checks and one app-backed MCP integration test). The package is not system-installed or published. |
+| Planned | Faster workflows, assistant edits and beta | Start after release preparation; these milestones have not been accepted or shipped. |
 
-Keep at most three active items: one outcome being built, the next outcome, and one blocker if there is one. Each item states the user problem, the expected behavior and how we will check it. Optional ideas go into Later rather than growing the current milestone.
+The 0.4 package validation and app-backed MCP integration check are complete. Commit and push review remains before publication. Repeat checks when a release change could affect them; there is no reason to rerun cleared campaigns without a change. A reproducible data-loss or access-boundary failure blocks release.
 
-At the start of a session, briefly use the installed app and review the last result. Then finish one meaningful unit, run the checks relevant to that change, review it and commit it. Push completed work when authorized. Record the result and the next item in a short progress log. Do not install an unfinished build over the daily-use app.
-
-Review the roadmap weekly: what improved, what still blocks the next milestone, and what we should drop. Update docs alongside changed behavior. Prepare versioned packages at coherent checkpoints rather than spending every session on release bookkeeping.
-
-After 0.3.0 release preparation, continue the editing/save/reopen and recovery work in 0.4, alongside the bounded MCP reading prototype. These are ordered outcomes, not promises that each takes exactly one day. A serious editing or storage issue takes precedence over the prototype. If the prototype exposes a packaging or lifecycle problem, revise the estimate before building around it.
-
-## Decisions still to make
-
-The MCP direction is agreed: assistants access Hyprnotes. The architecture, initial running-app requirement, first client and milestone numbering above are my recommendations, not decisions already approved by the user. The next implementation design should settle the companion language, local service interface, access configuration and revision/operation contracts.
-
-There is no credible 1.0 completion date yet. Estimate the remaining work after the first working MCP slice and a few sessions of actual use.
+There is no credible 1.0 completion date yet. Estimate the remaining work after the 0.4 release and several sessions of ordinary use.
 
 ## Technical references
 

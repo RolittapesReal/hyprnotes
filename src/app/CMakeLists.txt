@@ -7,11 +7,11 @@ foreach(dep core theme editor platform mods plugins)
 endforeach()
 
 add_library(hn_app STATIC
-  cli.cpp signal_bridge.cpp ui_common.cpp action_row.cpp note_state.cpp note_session.cpp editor_bridge.cpp tag_edit.cpp controller.cpp
+  cli.cpp signal_bridge.cpp ui_common.cpp action_row.cpp note_state.cpp note_session.cpp editor_bridge.cpp tag_edit.cpp read_facade.cpp read_search.cpp read_discovery.cpp controller.cpp
   note_list.cpp status_strip.cpp organizer_window.cpp sticky_window.cpp settings_dialog.cpp
   native_adapter.cpp plugin_bridges.cpp plugin_service.cpp consent_dialog.cpp command_palette.cpp plugins_page.cpp market_model.cpp market_page.cpp panel_dock.cpp editor_hooks.cpp link_rename.cpp
   cli.h signal_bridge.h policy.h ui_common.h action_row.h note_state.h note_session.h editor_bridge.h tag_edit.h controller.h
-  note_list.h status_strip.h organizer_window.h sticky_window.h settings_dialog.h
+  note_list.h status_strip.h organizer_window.h sticky_window.h settings_dialog.h read_facade.h read_search.h read_discovery.h
   native_adapter.h plugin_bridges.h plugin_service.h consent_dialog.h command_palette.h plugins_page.h market_model.h market_page.h panel_dock.h editor_hooks.h link_rename.h)
 target_include_directories(hn_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(hn_app PUBLIC HN_VERSION="${PROJECT_VERSION}")
@@ -20,6 +20,28 @@ target_link_libraries(hn_app PUBLIC Qt6::Widgets Qt6::Network hn_editor hn_theme
 add_executable(hyprnotes main.cpp)
 target_link_libraries(hyprnotes PRIVATE hn_app)
 install(TARGETS hyprnotes RUNTIME DESTINATION bin)
+
+option(HN_BUILD_MCP_COMPANION "Install the read-only MCP companion and staged dependencies" ON)
+if(HN_BUILD_MCP_COMPANION)
+  include(GNUInstallDirs)
+  set(HN_MCP_SOURCE "${CMAKE_SOURCE_DIR}/tools/mcp")
+  if(NOT EXISTS "${HN_MCP_SOURCE}/node_modules/@modelcontextprotocol/server/package.json"
+      OR NOT EXISTS "${HN_MCP_SOURCE}/node_modules/@modelcontextprotocol/core/package.json"
+      OR NOT EXISTS "${HN_MCP_SOURCE}/node_modules/zod/package.json")
+    message(FATAL_ERROR "Stage locked companion dependencies with npm ci --ignore-scripts --omit=dev in tools/mcp first")
+  endif()
+  set(HN_MCP_PREFIX "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/hyprnotes/mcp")
+  configure_file("${HN_MCP_SOURCE}/hyprnotes-mcp" "${CMAKE_CURRENT_BINARY_DIR}/hyprnotes-mcp" @ONLY)
+  install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/hyprnotes-mcp" DESTINATION bin)
+  install(FILES "${HN_MCP_SOURCE}/server.mjs" "${HN_MCP_SOURCE}/wire-client.mjs"
+    "${HN_MCP_SOURCE}/package.json" "${HN_MCP_SOURCE}/package-lock.json" DESTINATION "${CMAKE_INSTALL_LIBDIR}/hyprnotes/mcp")
+  install(DIRECTORY "${HN_MCP_SOURCE}/node_modules" DESTINATION "${CMAKE_INSTALL_LIBDIR}/hyprnotes/mcp"
+    PATTERN "benchmarks" EXCLUDE)
+endif()
+
+# Explicitly built, private/offscreen MCP experiment helper; never installed.
+add_executable(app_read_bridge_harness EXCLUDE_FROM_ALL ${CMAKE_SOURCE_DIR}/tests/tools/app_read_bridge_harness.cpp)
+target_link_libraries(app_read_bridge_harness PRIVATE hn_app)
 
 # Tests: tests/unit/app_*_test.cpp, one executable each (offscreen by default).
 # The two popup/focus suites can select a supported display for platform-specific

@@ -3,8 +3,10 @@
 #include "hn/core/worker.h"
 #include <QCache>
 #include <QObject>
+#include <QPointer>
 #include <QStringList>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace hn::core {
@@ -30,16 +32,25 @@ struct IndexQuery {
     QString tag = {};        // empty => any
     int limit = 100;
     int offset = 0;
+    qsizetype resultByteLimit = 0; // optional conservative result-memory cap; zero preserves legacy behavior
 };
 struct SearchPage {
     quint64 id = 0;
     QList<IndexRow> rows;
     bool hasMore = false;
     QString error;   // non-empty: the index could not run the search (never an empty result list pretending otherwise)
+    bool resultLimitExceeded = false; // set only when an opt-in IndexQuery resultByteLimit was exceeded
 };
 // Minimum SQLite the index SQL needs (WITH ... AS MATERIALIZED): 3.35.0. Parses "3.46.1"-style text.
 bool sqliteVersionSupported(const QString &version);
 struct DirtyDoc { QString relPath; QString text; };
+
+enum class IndexSyncState { NotStarted, Syncing, Ready, Unavailable };
+struct IndexSyncStatus {
+    IndexSyncState state = IndexSyncState::NotStarted;
+    quint64 generation = 0;
+    QString error;
+};
 
 // ---- link graph / tasks (schema v2) ----
 struct LinkRow {
@@ -88,7 +99,9 @@ public:
     void renamePath(const QString &oldRel, const QString &newRel);
 
     quint64 search(const IndexQuery &q);        // async; superseded queries are cancelled
+    quint64 searchIndependent(const IndexQuery &q, std::function<void(SearchPage)> completion);
     SearchPage searchNow(const IndexQuery &q);  // blocking (used by tests / small callers)
+    IndexSyncStatus syncStatus() const { return m_syncStatus; } // owner thread
     QStringList folders();                      // blocking
     QList<QPair<QString, int>> tags();          // blocking, (tag, note count)
     int count();                                // blocking
@@ -119,6 +132,8 @@ public:
 
 signals:
     void synced(quint64 generation, int added, int updated, int removed);
+    void syncFailed(quint64 generation, const QString &error);
+    void syncStatusChanged(const hn::core::IndexSyncStatus &status);
     void pathUpdated(const QString &relPath, quint64 generation);
     void searchFinished(const hn::core::SearchPage &page);
     void backlinksFinished(const hn::core::LinkPage &page);
@@ -127,14 +142,17 @@ signals:
 
 private:
     static void syncChunk(std::shared_ptr<void> ctx);
+    static void postSyncFailure(QPointer<LibraryIndex> self, quint64 generation, QString error);
     std::shared_ptr<Impl> m_impl;
     QString m_root, m_dbPath;
+    IndexSyncStatus m_syncStatus;
     Worker *m_worker;
-    std::shared_ptr<std::atomic<quint64>> m_gen, m_searchId, m_backId, m_taskId, m_queryId;
+    std::shared_ptr<std::atomic<quint64>> m_gen, m_searchId, m_independentSearchId, m_backId, m_taskId, m_queryId;
     QCache<QString, IndexRow> m_cache{500};
 };
 
 } // namespace hn::core
 Q_DECLARE_METATYPE(hn::core::SearchPage)
+Q_DECLARE_METATYPE(hn::core::IndexSyncStatus)
 Q_DECLARE_METATYPE(hn::core::LinkPage)
 Q_DECLARE_METATYPE(hn::core::TaskPage)

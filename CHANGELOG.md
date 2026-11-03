@@ -1,5 +1,16 @@
 # Release notes
 
+## 0.4.0 — 2026-11-03
+
+- Add opt-in, persistent read-only assistant access for the selected library through a local MCP companion. Settings → Assistants provides the switch and connection instructions.
+- Provide status, draft-aware search and current Markdown reads. Search cursors expire when notes change, keeping pages consistent. Revocation and folder changes stop access.
+- Show when the search index is preparing or unavailable. Assistant searches run independently of Organizer searches.
+- Refresh the index when a closed note changes on disk, so assistant search can find the updated file.
+- Keep compact Settings focus in the expected page after its selector is used.
+- Keep empty external recovery copies intact and show unresolved recovery failures in a dismissible Organizer notice.
+
+This entry describes the 0.4.0 source version. The public 0.4.0 tag and signed package have not been published. A machine that still has 0.3.0 installed remains on that version until its owner installs an update.
+
 ## 0.3.0 — 2026-10-24
 
 - Scale note lists, navigation, editor toolbars and window controls with the text-size preference. Larger glyphs get larger rows and buttons; narrow toolbars put remaining actions in More.
@@ -10,7 +21,7 @@
 
 The bounded UI changes and scoped live acceptance are complete in the local checkout. The public 0.3.0 tag and signed package have not been published.
 
-## 0.2.2 — in preparation
+## 0.2.2
 
 - Restore the coloured fills in the note-colour picker.
 - Match tooltips to the theme’s menu surface, text and border colours.
@@ -22,7 +33,7 @@ The bounded UI changes and scoped live acceptance are complete in the local chec
 
 Notes, settings formats and plugin API versions are unchanged. Version 0.2.2 has not been tagged or published as a release package. See [testing and validation](docs/testing.md) for the checks and their limits.
 
-## 0.2.1 — in preparation
+## 0.2.1
 
 - Fix Markdown import and export for lists, nested quotes, emphasis and whitespace. List structure now survives saving and reopening a note.
 - Fix Organizer pagination during index sync so loaded pages remain a unique prefix of the current results.

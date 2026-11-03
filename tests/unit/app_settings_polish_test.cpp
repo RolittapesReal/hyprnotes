@@ -156,7 +156,7 @@ private slots:
         QVERIFY(selector);
         QVERIFY(title);
         QTRY_VERIFY(selector->isVisible());
-        QCOMPARE(selector->count(), 5);
+        QCOMPARE(selector->count(), 6);
         QVERIFY(!dialog.tabs()->tabBar()->isVisible());
         QCOMPARE(selector->accessibleName(), QString("Settings pages"));
         for (int index = 0; index < selector->count(); ++index) {
@@ -327,6 +327,15 @@ private slots:
         QSignalSpy defaultActivated(defaultButton, &QPushButton::clicked);
         QTest::keyClick(dialog.windowHandle(), Qt::Key_Return);
         QTRY_COMPARE(defaultActivated.count(), 1);
+        defaultButton->setDefault(false);
+        defaultButton->setAutoDefault(false);
+
+        auto *closeButton = dialog.findChild<QPushButton *>("hnSettingsClose");
+        QVERIFY(closeButton);
+        closeButton->setFocus();
+        QTRY_VERIFY(closeButton->hasFocus());
+        QTest::keyClick(dialog.windowHandle(), Qt::Key_Return);
+        QTRY_VERIFY(!dialog.isVisible());
     }
 
     void compactSelectorHomeThenParentRoutedConfirmWhileClosedStaysOnPageNavigation() {

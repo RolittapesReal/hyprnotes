@@ -11,23 +11,23 @@ uname -m          # x86_64
 pacman --version  # prints the pacman banner
 ```
 
-pacman pulls in the runtime libraries for you: `qt6-base`, `qt6-svg`, `qt6-wayland`, `md4c`, `sqlite` (3.35 or newer; older versions make search report "unavailable" instead of returning nothing), `lua`, `libarchive`, `libglvnd`, `gcc-libs` and `glibc`. Building the package yourself also needs `git`, `base-devel`, `cmake` and `ninja`:
+pacman pulls in the runtime libraries for you: `qt6-base`, `qt6-svg`, `qt6-wayland`, `md4c`, `sqlite` (3.35 or newer; older versions make search report "unavailable" instead of returning nothing), `lua`, `libarchive`, `libglvnd`, `gcc-libs`, `glibc` and Node.js 20 or newer. Building the package yourself also needs `git`, `base-devel`, `cmake`, `ninja` and npm:
 
 ```sh
 sudo pacman -S --needed git base-devel cmake ninja
 ```
 
-The tray icon requires a desktop StatusNotifier host. Waybar provides one when its `tray` module is enabled. Hyprnotes still works without a tray host; you can open it from the app drawer.
+A tray icon needs a desktop StatusNotifier host. Waybar provides one when its `tray` module is enabled. Hyprnotes also works without a tray host; open it from the app drawer.
 
 ## Three ways to install
 
-Choose one of these methods. Each installs the same pacman package.
+Choose the method that fits what you have. Each installs the same pacman package.
 
 ### 1. A release package
 
-The example commands use version 0.3.0. The public tag and signed package are not published yet. Until they are available, install the latest published release or build from source.
+The source version is 0.4.0. Its public tag and signed package have not been published. An installed 0.3.0 application stays at that version until you install an update; build from source to use the 0.4.0 features.
 
-Use this route if you already have the signed package files.
+Use this route once the release page provides the signed package files listed below.
 
 1. Download these three files from the [releases page](https://github.com/RolittapesReal/hyprnotes/releases) into one folder: the `hyprnotes-<version>-1-x86_64.pkg.tar.zst` package, its `.sig` file and `release-key.asc`.
 2. Import the signing key and look at its fingerprint. It must read `1B42F4BE4E8C0722BE5D6EBD40A7D03B60FA39B5`. Stop if it doesn't:
@@ -41,14 +41,14 @@ Use this route if you already have the signed package files.
 3. Verify the package against the signature. You should see `Good signature` and the same fingerprint:
 
    ```sh
-   gpg --verify hyprnotes-0.3.0-1-x86_64.pkg.tar.zst.sig hyprnotes-0.3.0-1-x86_64.pkg.tar.zst
+   gpg --verify hyprnotes-0.4.0-1-x86_64.pkg.tar.zst.sig hyprnotes-0.4.0-1-x86_64.pkg.tar.zst
    ```
 
    gpg may also warn that the key is not certified with a trusted signature. That is normal for a key you haven't signed yourself; the fingerprint match is the check that counts.
 4. Install it. pacman shows what it will do and asks before it continues:
 
    ```sh
-   sudo pacman -U hyprnotes-0.3.0-1-x86_64.pkg.tar.zst
+   sudo pacman -U hyprnotes-0.4.0-1-x86_64.pkg.tar.zst
    ```
 
 ### 2. The bootstrap script
@@ -58,7 +58,7 @@ Use this route if you already have the signed package files.
 ```sh
 git clone https://github.com/RolittapesReal/hyprnotes.git
 cd hyprnotes
-HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.3.0 bash packaging/bootstrap/install.sh
+HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.4.0 bash packaging/bootstrap/install.sh
 ```
 
 The script has the release signing key's fingerprint built in (`1B42F4BE4E8C0722BE5D6EBD40A7D03B60FA39B5`). It downloads from the matching release page.
@@ -77,21 +77,23 @@ Exit codes: 2 for a setup problem, 3 for a download or metadata problem, 4 for a
 
 ### 3. Build the package yourself
 
-Build from a fresh clone when you do not have a release package or need an unreleased change.
+Build from a fresh clone to use the 0.4.0 source version before its release package is published, or whenever you need a change that is not in a release package.
 
 ```sh
 git clone https://github.com/RolittapesReal/hyprnotes.git
 cd hyprnotes
+npm ci --ignore-scripts --omit=dev --prefix tools/mcp
 packaging/build-package.sh
 ```
 
-The build runs as your normal user and keeps its files in `packaging/out/`; nothing is installed yet. The package ends up in `packaging/out/pkg/`. To check what it produced, run `python3 packaging/tests/check_package.py`. Then install it:
+The build runs as your normal user and gives each run its own directory under `packaging/out/`, so earlier output stays in place. It does not install anything; the package is in that run’s `pkg/` directory. Install Node.js and npm before staging the locked companion dependencies. If the npm cache already has them, add `--offline` to the staging command. The source tar includes the dependencies, and creating or installing the package does not run npm or download companion code. Node.js 20 or newer is required at runtime.
 
 ```sh
-sudo pacman -U packaging/out/pkg/hyprnotes-*-x86_64.pkg.tar.zst
+pkg_path=$(find packaging/out -type f -path '*/pkg/hyprnotes-*-x86_64.pkg.tar.zst' -printf '%T@ %p\n' | sort -nr | head -n1 | cut -d' ' -f2-)
+sudo pacman -U "$pkg_path"
 ```
 
-If you already have a clone and want to rebuild and reinstall in one go, `packaging/install-local.sh` builds, closes a running Hyprnotes and runs the same `pacman -U` (it still asks for sudo and for confirmation).
+From an existing clone, `packaging/install-local.sh` rebuilds the package, closes a running Hyprnotes, then runs `pacman -U`. It still asks for your sudo password and pacman confirmation.
 
 ## First run
 
@@ -101,7 +103,7 @@ Start it from a terminal on first launch to see any messages:
 hyprnotes
 ```
 
-It asks where to keep your notes (the default is `~/Notes/Hyprnotes`) and then opens the organizer. After that:
+On first launch, Hyprnotes asks where to keep your notes. The default is `~/Notes/Hyprnotes`; it opens the organizer once you choose. After that:
 
 - `hyprnotes --show-organizer` brings the organizer up, and `hyprnotes --new-note` opens a fresh sticky note. Running it again talks to the instance that is already open.
 - The app also appears in your app drawer as Hyprnotes, with a "New Note" action.
@@ -117,7 +119,7 @@ Remove it with:
 sudo pacman -R hyprnotes
 ```
 
-This leaves notes, settings, recovery files and installed plugins in place. To remove those too, delete your notes folder and `~/.config/hyprnotes/`, `~/.local/share/hyprnotes/`, `~/.local/state/hyprnotes/` and `~/.cache/hyprnotes/`. Check the notes folder before deleting it.
+Removal leaves your notes, settings, recovery files and installed plugins in place. To remove those as well, delete your notes folder and the Hyprnotes directories under `~/.config/`, `~/.local/share/`, `~/.local/state/` and `~/.cache/`. Check the notes folder before deleting it.
 
 ## If something goes wrong
 
@@ -140,7 +142,7 @@ This leaves notes, settings, recovery files and installed plugins in place. To r
 
 ## Setting up your desktop
 
-The package does not edit your configuration. Set up any of these yourself:
+The package leaves your desktop configuration alone. Set up any of these yourself:
 
 - **Waybar:** add `"tray"` to one of your module lists.
 - **Autostart:** switch it on in Settings, or copy `/usr/share/hyprnotes/autostart/hyprnotes.desktop` into `~/.config/autostart/`.

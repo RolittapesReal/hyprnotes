@@ -32,5 +32,6 @@ std::function<void(const QString &)> &beforeRenameHook();
 void sweepStaleTemps(const QString &root);
 // All *.md under root (hidden entries skipped); optionally the subdirectory list (relative).
 QList<FileInfo> scanNotes(const QString &root, QStringList *folders = nullptr);
+bool scanNotes(const QString &root, QList<FileInfo> *notes, QStringList *folders, QString *err);
 
 } // namespace hn::core

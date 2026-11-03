@@ -50,6 +50,7 @@ public:
     QListView *rail() const { return m_rail; }
     StatusStrip *status() const { return m_status; }
     QWidget *editorPane() const { return m_pane; }
+    void setRecoveryNotice(const QString &message);
     void setFilter(const QString &folder, const QString &tag);
     // Plugin panel dock: created lazily when a plugin registers a panel, deleted when the last one goes. Nothing exists before.
     PanelDock *dock() const { return m_dock; }
@@ -94,6 +95,9 @@ private:
     QStackedLayout *m_listStack, *m_editorStack;
     ui::EmptyState *m_listEmpty, *m_editorEmpty, *m_elsewherePanel;
     QWidget *m_pane, *m_slot, *m_toolbarSlot;
+    QWidget *m_recoveryNoticeCard = nullptr;
+    QLabel *m_recoveryNotice = nullptr;
+    QPushButton *m_dismissRecoveryNotice = nullptr;
     QVBoxLayout *m_slotLay, *m_toolbarLay;
     PaneHeader *m_header;
     StatusStrip *m_status;

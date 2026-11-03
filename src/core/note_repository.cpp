@@ -1,10 +1,12 @@
 #include "hn/core/note_repository.h"
 #include "hn/core/paths.h"
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
 #include <QRegularExpression>
+#include <algorithm>
 
 namespace hn::core {
 
@@ -15,7 +17,11 @@ NoteRepository::NoteRepository(QString root, QString recoveryDir, QObject *paren
     m_timer.setSingleShot(true);
     m_timer.setInterval(40);
     connect(&m_timer, &QTimer::timeout, this, &NoteRepository::onFsEvent);
-    connect(&m_fsw, &QFileSystemWatcher::fileChanged, this, &NoteRepository::kick);
+    connect(&m_fsw, &QFileSystemWatcher::fileChanged, this, [this](const QString &path) {
+        const QString rel = relOf(path);
+        if (m_libWatch && m_libraryWatchedFiles.contains(rel)) m_dirtyLibraryFiles.insert(rel);
+        kick();
+    });
     connect(&m_fsw, &QFileSystemWatcher::directoryChanged, this, [this](const QString &d) {
         m_dirtyDirs.insert(d);
         kick();
@@ -252,18 +258,121 @@ void NoteRepository::unwatch(const QString &rel) {
     if (auto it = m_state.find(rel); it != m_state.end() && !it->inflight && !it->pending && !it->failed && !it->conflict && !it->removed)
         m_state.erase(it);
     if (abs.isEmpty()) return;
-    m_fsw.removePath(abs);
+    if (!m_libWatch || !m_libraryWatchedFiles.contains(rel)) m_fsw.removePath(abs);
     QString dir = QFileInfo(abs).absolutePath();
+    if (m_libWatch && m_libraryWatchedDirs.contains(dir)) return;
     for (const auto &w : std::as_const(m_watched))
         if (QFileInfo(absolutePath(w)).absolutePath() == dir) return;
     if (!m_libWatch) m_fsw.removePath(dir);
 }
 
 void NoteRepository::watchLibrary(bool on) {
-    m_libWatch = on;
-    if (!on) return;
-    m_fsw.addPath(m_root);
-    for (const auto &f : folders()) m_fsw.addPath(m_root + "/" + f);
+    if (!on) {
+        m_libWatch = false;
+        m_libraryWatchComplete = false;
+        m_dirtyLibraryFiles.clear();
+        for (const auto &rel : std::as_const(m_libraryWatchedFiles)) {
+            if (!m_watched.contains(rel)) m_fsw.removePath(absolutePath(rel));
+        }
+        m_libraryWatchedFiles.clear();
+        for (const auto &dir : std::as_const(m_libraryWatchedDirs)) {
+            const bool neededBySession = std::any_of(m_watched.cbegin(), m_watched.cend(), [this, &dir](const QString &rel) {
+                return QFileInfo(absolutePath(rel)).absolutePath() == dir;
+            });
+            if (!neededBySession) m_fsw.removePath(dir);
+        }
+        m_libraryWatchedDirs.clear();
+        return;
+    }
+
+    m_libWatch = true;
+    m_libraryWatchComplete = true;
+    watchLibraryTree(m_root);
+}
+
+bool NoteRepository::armLibraryDirectory(const QString &absDir) {
+    if (!m_libWatch) return false;
+    const QFileInfo info(absDir);
+    if (!info.exists() || !info.isDir()) {
+        m_libraryWatchComplete = false;
+        return false;
+    }
+    // The selected root may itself be a user-chosen alias. Child symlinks are
+    // skipped by the tree traversal and are never followed.
+    if (info.isSymLink() && QDir::cleanPath(absDir) != m_root) return true;
+    if (m_fsw.directories().contains(absDir) || m_fsw.addPath(absDir)) {
+        m_libraryWatchedDirs.insert(absDir);
+        return true;
+    }
+    m_libraryWatchComplete = false;
+    return false;
+}
+
+bool NoteRepository::armLibraryFile(const QString &rel) {
+    if (!m_libWatch || !rel.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) return false;
+    const QString abs = absolutePath(rel);
+    if (abs.isEmpty()) return false;
+    const QFileInfo info(abs);
+    if (!info.isFile() || info.isSymLink()) return true;
+    if (m_fsw.files().contains(abs) || m_fsw.addPath(abs)) {
+        m_libraryWatchedFiles.insert(rel);
+        return true;
+    }
+    m_libraryWatchComplete = false;
+    return false;
+}
+
+void NoteRepository::watchLibraryTree(const QString &absDir) {
+    if (!m_libWatch) return;
+    const QFileInfo rootInfo(absDir);
+    if (!rootInfo.exists() || !rootInfo.isDir()) {
+        m_libraryWatchComplete = false;
+        return;
+    }
+    if (rootInfo.isSymLink() && QDir::cleanPath(absDir) != m_root) return;
+    const QString relDir = relOf(absDir);
+    const QString prefix = relDir == QStringLiteral(".") ? QString() : relDir + QLatin1Char('/');
+    QSet<QString> foundFiles;
+    QSet<QString> foundDirs;
+    foundDirs.insert(absDir);
+    armLibraryDirectory(absDir);
+    QDirIterator it(absDir, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo info = it.fileInfo();
+        if (info.isSymLink()) continue;
+        if (info.isDir()) {
+            foundDirs.insert(info.filePath());
+            armLibraryDirectory(info.filePath());
+        } else if (info.fileName().endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
+            const QString rel = relOf(info.filePath());
+            foundFiles.insert(rel);
+            armLibraryFile(rel);
+        }
+    }
+    for (auto it = m_libraryWatchedFiles.begin(); it != m_libraryWatchedFiles.end();) {
+        const bool inSubtree = prefix.isEmpty() || *it == relDir || it->startsWith(prefix);
+        if (inSubtree && !foundFiles.contains(*it)) {
+            if (!m_watched.contains(*it)) m_fsw.removePath(absolutePath(*it));
+            it = m_libraryWatchedFiles.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = m_libraryWatchedDirs.begin(); it != m_libraryWatchedDirs.end();) {
+        const QString rel = relOf(*it);
+        const bool inSubtree = prefix.isEmpty() || rel == relDir || rel.startsWith(prefix);
+        if (inSubtree && !foundDirs.contains(*it)) {
+            const bool neededBySession = std::any_of(m_watched.cbegin(), m_watched.cend(), [this, &it](const QString &watchedRel) {
+                return QFileInfo(absolutePath(watchedRel)).absolutePath() == *it;
+            });
+            if (!neededBySession) m_fsw.removePath(*it);
+            it = m_libraryWatchedDirs.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 bool NoteRepository::isArmed(const QString &rel) const { return m_fsw.files().contains(absolutePath(rel)); }
@@ -273,16 +382,26 @@ void NoteRepository::reconcileNow() { m_dirtyDirs.clear(); onFsEvent(); }
 // Coalesced handler: re-arm replaced files, then compare each watched note with its baseline.
 void NoteRepository::onFsEvent() {
     m_burst.invalidate();
-    const auto dirty = std::exchange(m_dirtyDirs, {});
+    const auto dirtyDirs = std::exchange(m_dirtyDirs, {});
+    auto changedDirs = dirtyDirs;
+    const auto dirtyFiles = std::exchange(m_dirtyLibraryFiles, {});
+    if (m_libWatch) {
+        for (const QString &rel : dirtyFiles) {
+            const QString abs = absolutePath(rel);
+            if (!abs.isEmpty() && QFileInfo(abs).isFile() && !QFileInfo(abs).isSymLink()) armLibraryFile(rel);
+            changedDirs.insert(QFileInfo(abs.isEmpty() ? m_root : abs).absolutePath());
+        }
+    }
     if (m_libWatch)
-        for (const auto &d : dirty) {
+        for (const auto &d : changedDirs) {
             if (QDir(d).exists()) {
                 QString r = relOf(d);
-                for (const auto &sub : QDir(d).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
-                    m_fsw.addPath(d + "/" + sub);
+                if (dirtyDirs.contains(d)) watchLibraryTree(d);
                 emit libraryChanged(r == "." ? QString() : r);
             }
         }
+    if (m_libWatch)
+        for (const QString &rel : dirtyFiles) emit libraryFileChanged(rel);
     const auto watched = m_watched; // copy: slots may unwatch
     for (const auto &rel : watched) {
         if (!m_watched.contains(rel)) continue;

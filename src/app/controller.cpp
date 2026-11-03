@@ -1,6 +1,8 @@
 #include <hn/theme/theme_io.h>
 #include <QMimeData>
 #include "controller.h"
+#include "read_search.h"
+#include "read_discovery.h"
 #include "editor_bridge.h"
 #include "hn/core/fs_util.h"
 #include "hn/core/paths.h"
@@ -123,6 +125,7 @@ AppController::AppController(ControllerOptions opt, QObject *parent)
     const QString root = !m_opt.notesDir.isEmpty() ? m_opt.notesDir : m_settings.notesFolder;
     if (!m_opt.notesDir.isEmpty()) m_settings.notesFolder = QDir::cleanPath(QFileInfo(m_opt.notesDir).absoluteFilePath());   // env override (HN_NOTES_DIR) is session-only
     m_repo = std::make_unique<NoteRepository>(root, m_stateDir + "/recovery");
+    m_readFacade = std::make_unique<ReadFacade>(*this, statePath(QStringLiteral("mcp-read-grant.json")));
     ui::animation().reduceMotion = m_settings.reduceMotion;
     applyThemeNow();
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
@@ -172,10 +175,23 @@ AppController::AppController(ControllerOptions opt, QObject *parent)
 
     m_config->watch();
     connect(m_config.get(), &hn::theme::Config::changed, this, &AppController::onConfigChanged);
+
+    // Persisted access resumes only when this experiment explicitly supplies an endpoint.
+    if (!m_opt.readServiceEndpoint.isEmpty() && m_readFacade->getStatus().accessEnabled) {
+        QString serviceError;
+        if (!startReadService(&serviceError)) {
+            stopReadService();
+            const ReadError revoked = m_readFacade->setReadAccessEnabled(false);
+            if (revoked != ReadError::None)
+                emit errorOccurred(tr("Could not revoke the saved read-only grant after the local service failed to start."));
+            emit errorOccurred(tr("Could not start the local read-only service: %1").arg(serviceError));
+        }
+    }
 }
 
 AppController::~AppController() {
     m_exiting = true;
+    stopReadService();
     if (m_ipc) { m_ipc->disconnect(this); m_ipc.reset(); }   // its stop() emits connectionChanged: must not reach members already destroyed
     for (const auto &w : std::as_const(m_stickies)) if (w) w->detach();
     if (m_organizer) m_organizer->detachSession();
@@ -185,6 +201,195 @@ AppController::~AppController() {
     delete m_organizer.data();
     delete m_plugins;
     m_plugins = nullptr;
+}
+
+bool AppController::startReadService(QString *error) {
+    if (m_opt.readServiceEndpoint.isEmpty() || !m_readFacade || !m_readFacade->getStatus().accessEnabled)
+        return false;
+    if (m_readService && m_readService->isListening()) return true;
+
+    auto discovery = std::make_unique<ReadDiscovery>();
+    if (!m_opt.readServiceDescriptor.isEmpty()
+        && !discovery->prepare(m_opt.readServiceDescriptor, m_opt.readServiceEndpoint, error)) return false;
+    if (!m_readSearch) m_readSearch = std::make_unique<ReadSearch>(*this, *m_readFacade);
+    auto service = std::make_unique<hn::platform::ReadService>();
+    const bool listening = service->listenAsync(
+        m_opt.readServiceEndpoint,
+        [this](const QJsonObject &request, hn::platform::ReadService::Reply reply) {
+            if (request.value(QStringLiteral("operation")).toString() == QLatin1String("search_notes"))
+                m_readSearch->search(request.value(QStringLiteral("arguments")).toObject(), std::move(reply));
+            else reply(handleReadServiceRequest(request));
+        },
+        [this]() -> std::optional<quint64> {
+            const ReadStatus status = m_readFacade ? m_readFacade->getStatus() : ReadStatus{};
+            if (!status.accessEnabled) {
+                QTimer::singleShot(0, this, [this] {
+                    if (m_readFacade && !m_readFacade->getStatus().accessEnabled) { stopReadService(); emit readAccessChanged(); }
+                });
+                return std::nullopt;
+            }
+            return static_cast<quint64>(status.runtimeEpoch);
+        }, error);
+    if (!listening) return false;
+    if (!m_opt.readServiceDescriptor.isEmpty()
+        && !discovery->publish(service->endpointPath(), service->capability(), error)) return false;
+    m_readDiscovery = std::move(discovery);
+    m_readService = std::move(service);
+    return true;
+}
+
+void AppController::stopReadService() {
+    m_readDiscovery.reset();
+    m_readSearch.reset();
+    if (!m_readService) return;
+    m_readService->stop();
+    m_readService.reset();
+}
+
+void AppController::revokeReadAccessForLibraryChange() {
+    stopReadService();
+    if (!m_readFacade) return;
+    if (m_readFacade->setReadAccessEnabled(false) != ReadError::None)
+        emit errorOccurred(tr("Could not persist revocation of the read-only grant after the notes folder changed."));
+    emit readAccessChanged();
+}
+
+ReadError AppController::setReadAccessEnabled(bool enabled) {
+    if (!m_readFacade) return ReadError::Disabled;
+    if (!enabled) {
+        stopReadService(); // Runtime access is gone even if writing the revoke marker fails.
+        const auto result = m_readFacade->setReadAccessEnabled(false);
+        emit readAccessChanged();
+        return result;
+    }
+
+    stopReadService(); // A new enable operation always rotates the runtime capability.
+    const ReadError result = m_readFacade->setReadAccessEnabled(true);
+    if (result != ReadError::None) { emit readAccessChanged(); return result; }
+    if (m_opt.readServiceEndpoint.isEmpty()) { emit readAccessChanged(); return ReadError::None; }
+    QString serviceError;
+    if (startReadService(&serviceError)) { emit readAccessChanged(); return ReadError::None; }
+
+    stopReadService();
+    const ReadError revokeResult = m_readFacade->setReadAccessEnabled(false);
+    emit errorOccurred(tr("Could not start the local read-only service: %1").arg(serviceError));
+    if (revokeResult != ReadError::None)
+        emit errorOccurred(tr("Could not persist revocation after the local read-only service failed to start."));
+    emit readAccessChanged();
+    return ReadError::ServiceUnavailable;
+}
+
+ReadStatus AppController::readAccessStatus() {
+    const ReadStatus status = m_readFacade ? m_readFacade->getStatus() : ReadStatus{};
+    if (!status.accessEnabled && m_readService) {
+        QTimer::singleShot(0, this, [this] {
+            if (m_readFacade && !m_readFacade->getStatus().accessEnabled) { stopReadService(); emit readAccessChanged(); }
+        });
+    }
+    return status;
+}
+
+ReadResult AppController::readNoteForAssistant(const QString &relativePath) {
+    if (m_readFacade) return m_readFacade->readNote(relativePath);
+    ReadResult result;
+    result.error = ReadError::Disabled;
+    return result;
+}
+
+QString AppController::readServiceCapability() const {
+    return m_readService && m_readService->isListening() ? m_readService->capability() : QString();
+}
+
+QString AppController::readServiceEndpoint() const {
+    return m_readService && m_readService->isListening() ? m_readService->endpointPath() : QString();
+}
+
+QJsonObject AppController::handleReadServiceRequest(const QJsonObject &request) {
+    const QString operation = request.value(QStringLiteral("operation")).toString();
+    if (operation == QLatin1String("get_status")) {
+        const ReadStatus status = readAccessStatus();
+        const QJsonObject limits{
+            {QStringLiteral("maxRequestBytes"), hn::platform::ReadServiceLimits::MaxRequestBytes},
+            {QStringLiteral("maxResponseBytes"), hn::platform::ReadServiceLimits::MaxResponseBytes},
+            {QStringLiteral("maxNoteBytes"), hn::platform::ReadServiceLimits::MaxNoteBytes},
+            {QStringLiteral("maxConnections"), hn::platform::ReadServiceLimits::MaxConnections},
+            {QStringLiteral("frameDeadlineMs"), hn::platform::ReadServiceLimits::FrameDeadlineMs},
+            {QStringLiteral("clientDeadlineMs"), hn::platform::ReadServiceLimits::ClientDeadlineMs},
+            {QStringLiteral("operationDeadlineMs"), hn::platform::ReadServiceLimits::OperationDeadlineMs}};
+        return {{QStringLiteral("ok"), true},
+                {QStringLiteral("result"), QJsonObject{
+                    {QStringLiteral("appVersion"), QStringLiteral(HN_VERSION)},
+                    {QStringLiteral("accessMode"), QStringLiteral("read_only")},
+                    {QStringLiteral("library"), QJsonObject{{QStringLiteral("id"), status.libraryId}, {QStringLiteral("name"), status.libraryName}}},
+                    {QStringLiteral("indexState"), status.indexState},
+                    {QStringLiteral("indexDetail"), status.indexDetail},
+                    {QStringLiteral("runtimeEpoch"), QString::number(status.runtimeEpoch)},
+                    {QStringLiteral("limits"), limits}}}};
+    }
+
+    if (operation == QLatin1String("read_note")) {
+        const QString path = request.value(QStringLiteral("arguments")).toObject()
+                                 .value(QStringLiteral("path")).toString();
+        const ReadResult result = readNoteForAssistant(path);
+        if (!result.ok) {
+            const auto errorCode = [&] {
+                switch (result.error) {
+                case ReadError::Disabled: return QStringLiteral("access_disabled");
+                case ReadError::InvalidPath: return QStringLiteral("invalid_path");
+                case ReadError::Missing: return QStringLiteral("missing");
+                case ReadError::NotMarkdown: return QStringLiteral("not_markdown");
+                case ReadError::Unreadable: return QStringLiteral("unreadable");
+                case ReadError::TooLarge: return QStringLiteral("too_large");
+                case ReadError::PersistenceFailure: return QStringLiteral("persistence_failure");
+                case ReadError::ServiceUnavailable: return QStringLiteral("service_unavailable");
+                case ReadError::LibraryChanged: return QStringLiteral("grant_changed");
+                case ReadError::Io: return QStringLiteral("io_error");
+                case ReadError::UnsupportedPlatform: return QStringLiteral("unsupported_platform");
+                case ReadError::InvalidUtf8: return QStringLiteral("invalid_utf8");
+                case ReadError::None: return QStringLiteral("internal_error");
+                }
+                return QStringLiteral("internal_error");
+            }();
+            const QString message = result.detail.isEmpty() ? tr("The requested note could not be read.") : result.detail;
+            return {{QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), errorCode},
+                                                          {QStringLiteral("message"), message}}}};
+        }
+
+        const QByteArray &bytes = result.snapshot.bytes;
+        const QString markdown = QString::fromUtf8(bytes.constData(), bytes.size());
+        if (markdown.toUtf8() != bytes) {
+            return {{QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QJsonObject{
+                        {QStringLiteral("code"), QStringLiteral("invalid_utf8")},
+                        {QStringLiteral("message"), tr("The note is not valid UTF-8 text.")}}}};
+        }
+        const auto source = result.snapshot.source == ReadSnapshot::Source::Disk
+                                ? QStringLiteral("disk") : QStringLiteral("open_session");
+        const auto state = [&] {
+            switch (result.snapshot.state) {
+            case ReadSnapshot::SaveState::NotOpen: return QStringLiteral("not_open");
+            case ReadSnapshot::SaveState::Clean: return QStringLiteral("clean");
+            case ReadSnapshot::SaveState::Dirty: return QStringLiteral("dirty");
+            case ReadSnapshot::SaveState::Saving: return QStringLiteral("saving");
+            case ReadSnapshot::SaveState::Failed: return QStringLiteral("failed");
+            case ReadSnapshot::SaveState::Conflict: return QStringLiteral("conflict");
+            case ReadSnapshot::SaveState::Removed: return QStringLiteral("removed");
+            }
+            return QStringLiteral("unknown");
+        }();
+        return {{QStringLiteral("ok"), true},
+                {QStringLiteral("result"), QJsonObject{
+                    {QStringLiteral("path"), result.snapshot.relativePath},
+                    {QStringLiteral("source"), source},
+                    {QStringLiteral("saveState"), state},
+                    {QStringLiteral("revision"), QString::fromLatin1(result.snapshot.token)},
+                    {QStringLiteral("markdown"), markdown}}}};
+    }
+
+    return {{QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), QStringLiteral("unsupported_operation")},
+                                                  {QStringLiteral("message"), tr("The requested operation is not supported.")}}}};
 }
 
 // ---------------------------------------------------------------- launch
@@ -198,7 +403,15 @@ bool AppController::handleAction(Action a) {
     switch (a) {
     case Action::Background: return true;   // never hides windows the user is using
     case Action::ShowOrganizer: beginInteractive(); showOrganizer(true); return true;
-    case Action::NewNote: beginInteractive(); return !newNote().isEmpty();
+    case Action::NewNote: {
+        beginInteractive();
+        const QString rel = newNote();
+        if (m_recoveryFailureCount > 0) {
+            if (rel.isEmpty()) showOrganizer(true);
+            else if (auto *window = stickyOf(rel)) window->status()->flash(recoveryFeedbackText());
+        }
+        return !rel.isEmpty();
+    }
     case Action::RefreshPlugins: return m_plugins->refresh();   // false when a busy plugin made the scan skip or the trust file was unreadable: the peer is told
     }
     return false;
@@ -264,6 +477,8 @@ void AppController::applySettings(const Settings &s0, const AppPrefs &p) {
     Settings s = s0;
     if (p.fontSize != m_settings.fontSize && s0.fontSize == m_settings.fontSize) s.fontSize = p.fontSize;   // legacy AppPrefs path
     const bool folderChanged = QDir::cleanPath(s.notesFolder) != m_repo->root();
+    const bool configuredFolderChanged = QDir::cleanPath(s.notesFolder) != QDir::cleanPath(m_settings.notesFolder);
+    if (configuredFolderChanged) revokeReadAccessForLibraryChange();
     if (folderChanged) m_opt.notesDir.clear();   // an explicit choice replaces the session override
     const bool organizerHidden = m_organizer && !m_organizer->isVisible();
     const Settings old = m_settings;
@@ -314,6 +529,8 @@ void AppController::onConfigChanged() {
     const Settings s = m_config->settings();
     if (s == m_settings) return;
     const Settings old = m_settings;
+    if (QDir::cleanPath(s.notesFolder) != QDir::cleanPath(old.notesFolder))
+        revokeReadAccessForLibraryChange();
     m_settings = s;
     if (m_tray && old.trayEnabled != s.trayEnabled) m_tray->setEnabled(s.trayEnabled, m_organizer && !m_organizer->isVisible());
     applyThemeNow();
@@ -323,6 +540,7 @@ void AppController::onConfigChanged() {
 bool AppController::setNotesFolder(const QString &path, QString *why) {
     const QString clean = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     if (clean == m_repo->root()) return true;
+    revokeReadAccessForLibraryChange();
     if (!m_sessions.isEmpty()) {
         if (why) *why = tr("Notes folder saved. Close open notes and restart Hyprnotes to switch libraries.");
         return false;
@@ -361,6 +579,10 @@ LibraryIndex *AppController::index() {
         m_index->sync();
         m_repo->watchLibrary(true);
         connect(m_repo.get(), &NoteRepository::libraryChanged, m_index.get(), [this] { if (m_index) m_index->sync(); });
+        // A file event is stronger than size/mtime equality: refresh its content even
+        // when an external editor preserves those metadata fields.
+        connect(m_repo.get(), &NoteRepository::libraryFileChanged, m_index.get(),
+                [this](const QString &rel) { if (m_index) m_index->updatePath(rel); });
     }
     return m_index.get();
 }
@@ -574,6 +796,7 @@ void AppController::ensureOrganizer() {
 
 void AppController::showOrganizer(bool focus) {
     ensureOrganizer();
+    m_organizer->setRecoveryNotice(recoveryFeedbackText());
     m_organizer->present(focus);
 }
 
@@ -930,10 +1153,23 @@ void AppController::offerRecovery() {
     for (const auto &e : drafts) {
         if (choice == RecoveryChoice::Discard) { m_repo->resolveRecovery(e.relPath); continue; }
         if (choice != RecoveryChoice::Restore) continue;
-        if (e.conflict && !e.external.isEmpty()) {   // keep the other side of an unresolved conflict as its own note
+        if (e.conflict) {
+            if (!e.externalAvailable) {
+                const QString message = tr("Could not restore the external version of %1: its recovery copy is missing or unreadable. The local draft remains in recovery.").arg(e.relPath);
+                recordRecoveryFailure(message);
+                emit errorOccurred(message);
+                continue;
+            }
             QString err;
-            m_repo->create(QFileInfo(e.relPath).path() == "." ? QString() : QFileInfo(e.relPath).path(),
-                           QFileInfo(e.relPath).completeBaseName() + " (external copy)", e.external, &err);
+            const QString copy = m_repo->create(QFileInfo(e.relPath).path() == "." ? QString() : QFileInfo(e.relPath).path(),
+                                                QFileInfo(e.relPath).completeBaseName() + " (external copy)", e.external, &err);
+            if (copy.isEmpty()) {
+                const QString message = tr("Could not preserve the external version of %1: %2. The local draft remains in recovery.")
+                    .arg(e.relPath, err.isEmpty() ? tr("could not create an external copy") : err);
+                recordRecoveryFailure(message);
+                emit errorOccurred(message);
+                continue;
+            }
         }
         const QString abs = m_repo->absolutePath(e.relPath);
         if (!abs.isEmpty() && !QFile::exists(abs)) {
@@ -945,6 +1181,24 @@ void AppController::offerRecovery() {
         if (s) s->loadDraft(e.local);
     }
     emit notesChanged();
+}
+
+void AppController::recordRecoveryFailure(const QString &message) {
+    if (m_recoveryFailureCount == 0) m_recoveryFailureText = message;
+    ++m_recoveryFailureCount;
+    if (m_organizer) m_organizer->setRecoveryNotice(recoveryFeedbackText());
+}
+
+QString AppController::recoveryFeedbackText() const {
+    if (m_recoveryFailureCount == 0) return {};
+    if (m_recoveryFailureCount == 1) return m_recoveryFailureText;
+    return m_recoveryFailureText + tr("\n%1 additional recovery failure(s) also remain in recovery.").arg(m_recoveryFailureCount - 1);
+}
+
+void AppController::dismissRecoveryNotice() {
+    m_recoveryFailureText.clear();
+    m_recoveryFailureCount = 0;
+    if (m_organizer) m_organizer->setRecoveryNotice({});
 }
 
 // D13: at most kRestoreMax windows are restored, kRestoreBatch per event-loop turn (first batch synchronously, so a

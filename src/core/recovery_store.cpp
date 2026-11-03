@@ -86,7 +86,7 @@ QList<RecoveryEntry> RecoveryStore::unresolved(const QString &root) const {
         QString err;
         if (!readAll(di.filePath() + "/local", &e.local, &err)) continue;
         readAll(di.filePath() + "/disk", &e.previousDisk, &err);
-        readAll(di.filePath() + "/external", &e.external, &err);
+        e.externalAvailable = readAll(di.filePath() + "/external", &e.external, &err);
         out.append(e);
     }
     return out;

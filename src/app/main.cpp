@@ -1,3 +1,5 @@
+#include "read_discovery.h"
+#include <QFileInfo>
 #include "cli.h"
 #include "controller.h"
 #include "hn/core/paths.h"
@@ -59,6 +61,9 @@ int main(int argc, char **argv) {
         }
         app::ControllerOptions opt;
         opt.notesDir = qEnvironmentVariable("HN_NOTES_DIR");
+        opt.readServiceDescriptor = app::defaultReadDescriptorPath();
+        if (!opt.readServiceDescriptor.isEmpty())
+            opt.readServiceEndpoint = QFileInfo(opt.readServiceDescriptor).absolutePath() + "/read.sock";
         opt.background = cli.action == Action::Background;
         app::AppController controller(opt);
         server.setHandler([&](Action a) { return controller.handleAction(a); });

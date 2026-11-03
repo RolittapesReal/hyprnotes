@@ -231,9 +231,9 @@ hn.on("selection.changed", function(p) hn.log("EV selection " .. p) end)
         const QString source = l.dir.filePath("src");
         mk(source, "late", {}, "hn.on('app.started', function(version) hn.log('LATE started ' .. version) end)");
         QVERIFY(c.plugins().install(source + "/late", nullptr, nullptr).ok);
-        QCOMPARE(std::count_if(g_logs.cbegin(), g_logs.cend(), [](const QString &line) { return line.contains("LATE started 0.3.0"); }), 1);
+        QCOMPARE(std::count_if(g_logs.cbegin(), g_logs.cend(), [](const QString &line) { return line.contains("LATE started 0.4.0"); }), 1);
         c.plugins().manager()->appStarted();
-        QCOMPARE(std::count_if(g_logs.cbegin(), g_logs.cend(), [](const QString &line) { return line.contains("LATE started 0.3.0"); }), 1);
+        QCOMPARE(std::count_if(g_logs.cbegin(), g_logs.cend(), [](const QString &line) { return line.contains("LATE started 0.4.0"); }), 1);
     }
 
     void instance_refresh_action_rescans_plugins_without_reload() {

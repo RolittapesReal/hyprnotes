@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+mcp_root='@HN_MCP_PREFIX@'
+node_bin=${HYPRNOTES_NODE:-node}
+if ! command -v "$node_bin" >/dev/null 2>&1; then
+  echo 'hyprnotes-mcp: Node.js 20 or newer is required' >&2
+  exit 127
+fi
+node_version=$("$node_bin" -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)
+if [ "$node_version" -lt 20 ]; then
+  echo 'hyprnotes-mcp: Node.js 20 or newer is required' >&2
+  exit 127
+fi
+exec "$node_bin" "$mcp_root/server.mjs" "$@"

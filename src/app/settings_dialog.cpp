@@ -14,6 +14,7 @@
 #include <QMessageBox>
 #include <QComboBox>
 #include <QDir>
+#include <QFileInfo>
 #include <QDialogButtonBox>
 #include <QEvent>
 #include <QFormLayout>
@@ -23,6 +24,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScreen>
@@ -164,6 +166,7 @@ SettingsDialog::SettingsDialog(AppController *c, QWidget *parent) : QDialog(pare
     m_pluginsPage = new PluginsPage(m_c, this);   // lists plugins and migrated mods; its manager is created on first show
     m_tabs->addTab(m_pluginsPage, tr("Plugins"));
     m_tabs->addTab(tabKeys(), tr("Keys"));
+    m_tabs->addTab(tabAssistants(), tr("Assistants"));
     for (int i = 0; i < m_tabs->count(); ++i)
         if (auto *scroll = qobject_cast<QScrollArea *>(m_tabs->widget(i)))
             scroll->setAccessibleName(tr("%1 settings").arg(m_tabs->tabText(i)));
@@ -185,6 +188,7 @@ SettingsDialog::SettingsDialog(AppController *c, QWidget *parent) : QDialog(pare
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         const QSignalBlocker blocker(m_pageSelector);
         m_pageSelector->setCurrentIndex(index);
+        if (index == kAssistantsTab) refreshAssistantsAccess();
     });
     auto *fade = new ui::FadeOverlay(m_tabs->currentWidget()->parentWidget());
     connect(m_tabs, &QTabWidget::currentChanged, this,
@@ -199,6 +203,8 @@ SettingsDialog::SettingsDialog(AppController *c, QWidget *parent) : QDialog(pare
     m_note->setTextFormat(Qt::PlainText);
     m_note->hide();
     lay->addWidget(m_note);
+    connect(m_c, &AppController::readAccessChanged, this, &SettingsDialog::refreshAssistantsAccess);
+    refreshAssistantsAccess();
     auto *footer = new QDialogButtonBox(QDialogButtonBox::Close, this);
     footer->setContentsMargins(24, 8, 24, 16);
     auto *closeBtn = footer->button(QDialogButtonBox::Close);
@@ -247,6 +253,10 @@ void SettingsDialog::updatePageNavigation() {
         m_pageSelector->updateGeometry();
     }
     const bool compact = m_tabs->tabBar()->sizeHint().width() > m_tabs->contentsRect().width();
+    // A hidden tab bar must not remain the tab widget's keyboard focus proxy.
+    m_tabs->setFocusPolicy(compact ? Qt::NoFocus : Qt::TabFocus);
+    m_tabs->setFocusProxy(compact ? nullptr : m_tabs->tabBar());
+    m_tabs->tabBar()->setFocusPolicy(compact ? Qt::NoFocus : Qt::TabFocus);
     const bool modeChanged = compact != m_pageSelector->isVisible();
     if (modeChanged) {
         QWidget *focus = QApplication::focusWidget();
@@ -488,6 +498,100 @@ QWidget *SettingsDialog::tabKeys() {
     l->addWidget(m_keys, 1);
     l->addWidget(hint(tr("Clear a field to unbind."), w));
     return w;
+}
+
+QWidget *SettingsDialog::tabAssistants() {
+    QVBoxLayout *l;
+    auto *w = page(&l, this);
+    l->setContentsMargins(24, 20, 24, 20);
+    l->setSpacing(8);
+    l->addWidget(section(tr("READ ACCESS"), w));
+    m_assistantsLibrary = hint({}, w);
+    m_assistantsLibrary->setObjectName(QStringLiteral("hnAssistantsLibrary"));
+    l->addWidget(m_assistantsLibrary);
+    m_assistantsRead = new QCheckBox(tr("Allow read access"), w);
+    m_assistantsRead->setObjectName(QStringLiteral("hnAssistantsReadAccess"));
+    l->addWidget(m_assistantsRead);
+    l->addWidget(hint(tr("This saved permission is specific to the current notes library. Assistants can read note content and search results; they cannot change your notes."), w));
+    m_assistantsStatus = hint({}, w);
+    m_assistantsStatus->setObjectName(QStringLiteral("hnAssistantsAccessStatus"));
+    l->addWidget(m_assistantsStatus);
+    l->addSpacing(8);
+    l->addWidget(section(tr("CONNECTION"), w));
+    l->addWidget(hint(tr("Add this server to your MCP client. The app supplies its private local connection automatically; no token or secret belongs in client settings."), w));
+    m_assistantsConfig = new QPlainTextEdit(w);
+    m_assistantsConfig->setObjectName(QStringLiteral("hnAssistantsConnectionConfig"));
+    m_assistantsConfig->setAccessibleName(tr("MCP connection configuration"));
+    m_assistantsConfig->setReadOnly(true);
+    m_assistantsConfig->setFocusPolicy(Qt::StrongFocus);
+    m_assistantsConfig->setTabChangesFocus(true);
+    m_assistantsConfig->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_assistantsConfig->setMaximumHeight(112);
+    m_assistantsConfig->setPlainText(QStringLiteral(
+        "{\n"
+        "  \"mcpServers\": {\n"
+        "    \"hyprnotes-mcp\": {\n"
+        "      \"command\": \"hyprnotes-mcp\"\n"
+        "    }\n"
+        "  }\n"
+        "}"));
+    l->addWidget(m_assistantsConfig);
+    l->addWidget(hint(tr("Ask the assistant to use get_status to check access, search_notes to find matching notes, or read_note to open a note by its relative path. Results are read-only."), w));
+    m_assistantsInstructions = new QPlainTextEdit(w);
+    m_assistantsInstructions->setObjectName(QStringLiteral("hnAssistantsInstructions"));
+    m_assistantsInstructions->setAccessibleName(tr("Assistant usage instructions"));
+    m_assistantsInstructions->setReadOnly(true);
+    m_assistantsInstructions->setFocusPolicy(Qt::StrongFocus);
+    m_assistantsInstructions->setTabChangesFocus(true);
+    m_assistantsInstructions->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_assistantsInstructions->setMaximumHeight(88);
+    m_assistantsInstructions->setPlainText(tr("Use the Hyprnotes read-only tools get_status, search_notes, and read_note. Ask before opening note content. Never attempt to edit or delete notes."));
+    l->addWidget(m_assistantsInstructions);
+    l->addStretch(1);
+    connect(m_assistantsRead, &QCheckBox::toggled, this, [this](bool enabled) {
+        const ReadError error = m_c->setReadAccessEnabled(enabled);
+        if (error != ReadError::None) {
+            refreshAssistantsAccess();
+            showNote(readAccessErrorText(error));
+            return;
+        }
+        showNote({});
+        refreshAssistantsAccess();
+    });
+    return scrollPage(w);
+}
+
+void SettingsDialog::refreshAssistantsAccess() {
+    if (!m_assistantsRead || !m_assistantsStatus || !m_assistantsLibrary) return;
+    const ReadStatus status = m_c->readAccessStatus();
+    const QString libraryName = QFileInfo(m_c->notesRoot()).fileName();
+    m_assistantsLibrary->setText(tr("Current library: %1").arg(libraryName.isEmpty() ? tr("Notes") : libraryName));
+    {
+        const QSignalBlocker blocker(m_assistantsRead);
+        m_assistantsRead->setChecked(status.accessEnabled);
+    }
+    m_assistantsStatus->setText(status.accessEnabled
+        ? tr("Read access is enabled for this library.")
+        : tr("Read access is disabled."));
+}
+
+QString SettingsDialog::readAccessErrorText(ReadError error) const {
+    switch (error) {
+    case ReadError::None: return {};
+    case ReadError::Disabled: return tr("Could not enable read access: access is unavailable.");
+    case ReadError::PersistenceFailure: return tr("Could not change read access because the permission could not be saved.");
+    case ReadError::ServiceUnavailable: return tr("Could not enable read access because the local service could not start.");
+    case ReadError::LibraryChanged: return tr("Could not enable read access because the notes library changed.");
+    case ReadError::InvalidPath: return tr("Could not change read access because the library path is invalid.");
+    case ReadError::Missing: return tr("Could not change read access because the library is missing.");
+    case ReadError::NotMarkdown: return tr("Could not change read access because the requested content is not Markdown.");
+    case ReadError::Unreadable: return tr("Could not change read access because the library is not readable.");
+    case ReadError::TooLarge: return tr("Could not change read access because the content exceeds the read limit.");
+    case ReadError::Io: return tr("Could not change read access because of a local I/O error.");
+    case ReadError::UnsupportedPlatform: return tr("Read access is unavailable on this platform.");
+    case ReadError::InvalidUtf8: return tr("Could not change read access because the content is not valid UTF-8.");
+    }
+    return tr("Could not change read access.");
 }
 
 void SettingsDialog::refreshThemes(const QString &select) {
