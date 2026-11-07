@@ -63,6 +63,7 @@ static QString writeTemp(const QString &abs, const QByteArray &bytes, QString *e
 }
 
 std::function<void(const QString &)> &beforeRenameHook() { static std::function<void(const QString &)> h; return h; }
+std::function<void(const QString &)> &afterExchangeHook() { static std::function<void(const QString &)> h; return h; }
 
 CasResult casWrite(const QString &abs, const QByteArray &bytes, const QByteArray *expect, QByteArray *found, QString *err) {
     retryLeaked();

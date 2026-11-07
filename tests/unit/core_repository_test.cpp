@@ -1,5 +1,7 @@
 #include "hn/core/note_repository.h"
 #include <QtTest>
+#include <QCryptographicHash>
+#include <algorithm>
 #include <unistd.h>
 using namespace hn::core;
 
@@ -10,6 +12,7 @@ static void writeFile(const QString &p, const QByteArray &b) {
     f.write(b);
 }
 static QByteArray readFile(const QString &p) { QFile f(p); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<missing>"); }
+static QByteArray sha256(const QByteArray &b) { return QCryptographicHash::hash(b, QCryptographicHash::Sha256); }
 static void replaceAtomically(const QString &p, const QByteArray &b) {
     QSaveFile f(p);
     f.setDirectWriteFallback(false);
@@ -404,6 +407,413 @@ private slots:
         QCOMPARE(ext.size(), 1); // same content is not re-announced
     }
 
+    void conditionalWriteExactSnapshotAndStaleSnapshot() {
+        const QString rel = repo->create("", "conditional", "before");
+        const QString id = fileIdOf(abs(rel));
+        ConditionalWrite write{rel, id.toUtf8(), sha256("before"), "after", {}};
+        std::optional<ConditionalWriteResult> result;
+        repo->writeConditional(write, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->kind, ConditionalWriteKind::Saved);
+        QVERIFY(result->revision > 0);
+        QCOMPARE(readFile(abs(rel)), QByteArray("after"));
+        const auto files = QDir(m_root.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot);
+        QVERIFY(std::none_of(files.cbegin(), files.cend(), [](const QString &n) { return n.contains(".hn-tmp."); }));
+
+        write.expectedFileId = id.toUtf8();
+        write.expectedSha256 = sha256("before");
+        write.bytes = "stale must not replace";
+        result.reset();
+        repo->writeConditional(write, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->kind, ConditionalWriteKind::Conflict);
+        QCOMPARE(readFile(abs(rel)), QByteArray("after"));
+    }
+
+    void secureSnapshotReturnsBoundedIdentityAndHash() {
+        const QString rel = repo->create("", "snapshot", "snapshot bytes");
+        ConditionalSnapshot snapshot;
+        QString error;
+        QVERIFY2(repo->readConditionalSnapshot(rel, &snapshot, &error), qPrintable(error));
+        QCOMPARE(snapshot.bytes, QByteArray("snapshot bytes"));
+        QCOMPARE(snapshot.fileId, fileIdOf(abs(rel)).toUtf8());
+        QCOMPARE(snapshot.sha256, sha256(snapshot.bytes));
+
+        QVERIFY(QFile::link(abs(rel), abs("snapshot-link.md")));
+        QVERIFY(!repo->readConditionalSnapshot("snapshot-link.md", &snapshot, &error));
+
+        writeFile(abs("large.md"), QByteArray(1024 * 1024 + 1, 'x'));
+        QVERIFY(!repo->readConditionalSnapshot("large.md", &snapshot, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void conditionalWriteMissingTargetAndUnsafeParents() {
+        ConditionalWrite missing{"gone.md", "expected-device:expected-inode", sha256("previous"), "new", {}};
+        std::optional<ConditionalWriteResult> result;
+        repo->writeConditional(missing, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->kind, ConditionalWriteKind::Missing);
+
+        QVERIFY(QDir().mkpath(abs("real")));
+        QVERIFY(QFile::link(abs("real"), abs("alias")));
+        ConditionalWrite symlinked{"alias/n.md", "expected-device:expected-inode", sha256("prior"), "new", {}};
+        result.reset();
+        repo->writeConditional(symlinked, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->kind, ConditionalWriteKind::UnsafePath);
+        QVERIFY(!QFileInfo::exists(abs("real/n.md")));
+    }
+
+    void conditionalWriteRemovedTargetAndRootSwap() {
+        const QString rel = repo->create("", "removed", "before");
+        ConditionalWrite gone{rel, fileIdOf(abs(rel)).toUtf8(), sha256("before"), "after", {}};
+        QVERIFY(QFile::remove(abs(rel)));
+        std::optional<ConditionalWriteResult> result;
+        repo->writeConditional(gone, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QVERIFY(result->kind == ConditionalWriteKind::Missing || result->kind == ConditionalWriteKind::Conflict);
+        QVERIFY(!QFileInfo::exists(abs(rel)));
+
+        const QString current = repo->create("", "root-swap", "before");
+        ConditionalWrite swap{current, fileIdOf(abs(current)).toUtf8(), sha256("before"), "after", {}};
+        const QString moved = m_state.filePath("old-root");
+        bool hookRan = false;
+        beforeRenameHook() = [&](const QString &p) {
+            if (p != abs(current)) return;
+            hookRan = true;
+            QVERIFY(QDir().rename(m_root.path(), moved));
+            QVERIFY(QDir().mkpath(m_root.path()));
+            writeFile(abs(current), "replacement-root");
+        };
+        result.reset();
+        repo->writeConditional(swap, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        beforeRenameHook() = nullptr;
+        QVERIFY(hookRan);
+        QVERIFY(result->kind != ConditionalWriteKind::Saved);
+        QCOMPARE(readFile(abs(current)), QByteArray("replacement-root"));
+    }
+
+    void exclusiveCreateRequiresExistingFolderAndNeverOverwrites() {
+        std::optional<ConditionalWriteResult> result;
+        repo->createExclusive("missing", "Title", "one", [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QVERIFY(result->kind != ConditionalWriteKind::Saved);
+        QVERIFY(!QFileInfo::exists(abs("missing/Title.md")));
+
+        QVERIFY(QDir().mkpath(abs("existing")));
+        result.reset();
+        repo->createExclusive("existing", "Title", "one", [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->kind, ConditionalWriteKind::Saved);
+        QCOMPARE(result->path, QString("existing/Title.md"));
+        QCOMPARE(readFile(abs(result->path)), QByteArray("one"));
+        result.reset();
+        repo->createExclusive("existing", "Title", "two", [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->kind, ConditionalWriteKind::Saved);
+        QVERIFY(result->path != QString("existing/Title.md"));
+        QCOMPARE(readFile(abs("existing/Title.md")), QByteArray("one"));
+    }
+
+    void conditionalWriteRejectsFinalSymlinkAndCommitSwap() {
+        writeFile(abs("target.md"), "external");
+        QVERIFY(QFile::link(abs("target.md"), abs("link.md")));
+        ConditionalWrite link{"link.md", "expected-device:expected-inode", sha256("prior"), "bad", {}};
+        std::optional<ConditionalWriteResult> result;
+        repo->writeConditional(link, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->kind, ConditionalWriteKind::UnsafePath);
+        QCOMPARE(readFile(abs("target.md")), QByteArray("external"));
+
+        const QString rel = repo->create("", "swap-content", "baseline");
+        ConditionalWrite write{rel, fileIdOf(abs(rel)).toUtf8(), sha256("baseline"), "ours", {}};
+        bool hookRan = false;
+        beforeRenameHook() = [&](const QString &p) {
+            if (p == abs(rel)) { hookRan = true; replaceAtomically(p, "racing external"); }
+        };
+        result.reset();
+        repo->writeConditional(write, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        beforeRenameHook() = {};
+        QVERIFY(hookRan);
+        QVERIFY(result->kind != ConditionalWriteKind::Saved);
+        QCOMPARE(readFile(abs(rel)), QByteArray("racing external"));
+        const auto files = QDir(m_root.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot);
+        QVERIFY(std::none_of(files.cbegin(), files.cend(), [](const QString &n) { return n.contains(".hn-tmp."); }));
+    }
+
+    void conditionalWriteRejectsReplacedSiblingTemp() {
+        for (bool replaceWithSymlink : {false, true}) {
+            const QString rel = repo->create("", replaceWithSymlink ? "temp-link" : "temp-bytes", "baseline");
+            const QString target = abs(rel);
+            writeFile(abs("temp-attacker.md"), "attacker");
+            bool hookRan = false;
+            beforeRenameHook() = [&](const QString &p) {
+                if (p != target) return;
+                const QString prefix = "." + QFileInfo(target).fileName() + ".hn-tmp." + QString::number(getpid()) + ".";
+                const auto entries = QDir(QFileInfo(target).absolutePath()).entryList({prefix + "*"}, QDir::Files | QDir::Hidden | QDir::System);
+                if (entries.isEmpty()) return;
+                hookRan = true;
+                const QString temp = QFileInfo(target).absolutePath() + '/' + entries.first();
+                QVERIFY(QFile::remove(temp));
+                if (replaceWithSymlink) QVERIFY(QFile::link(abs("temp-attacker.md"), temp));
+                else writeFile(temp, "forged temp");
+            };
+            ConditionalWrite write{rel, fileIdOf(target).toUtf8(), sha256("baseline"), "intended", {}};
+            std::optional<ConditionalWriteResult> result;
+            repo->writeConditional(write, [&](ConditionalWriteResult r) { result = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+            beforeRenameHook() = {};
+            QVERIFY(hookRan);
+            QVERIFY(result->kind != ConditionalWriteKind::Saved);
+            QCOMPARE(readFile(target), QByteArray("baseline"));
+        }
+    }
+
+    void conditionalExchangeRollbackPreservesLaterExternalVersion() {
+        const QString rel = repo->create("", "post-exchange-race", "baseline");
+        const QString target = abs(rel);
+        bool hookRan = false;
+        afterExchangeHook() = [&](const QString &p) {
+            if (p == target) { hookRan = true; replaceAtomically(target, "external Y"); }
+        };
+        ConditionalWrite write{rel, fileIdOf(target).toUtf8(), sha256("baseline"), "intended", {}};
+        std::optional<ConditionalWriteResult> result;
+        repo->writeConditional(write, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        afterExchangeHook() = {};
+        QVERIFY(hookRan);
+        QCOMPARE(result->kind, ConditionalWriteKind::Conflict);
+        QCOMPARE(readFile(target), QByteArray("external Y"));
+        const auto drafts = repo->recovery().unresolved(m_root.path());
+        auto found = std::find_if(drafts.cbegin(), drafts.cend(), [&](const RecoveryEntry &e) { return e.relPath == rel; });
+        QVERIFY(found != drafts.cend());
+        QCOMPARE(found->external, QByteArray("external Y"));
+    }
+
+    void revokedPermitBlocksCommit() {
+        const QString rel = repo->create("", "permit", "baseline");
+        auto permit = std::make_shared<std::atomic_bool>(true);
+        ConditionalWrite write{rel, fileIdOf(abs(rel)).toUtf8(), sha256("baseline"), "must not commit", permit};
+        bool hookRan = false;
+        beforeRenameHook() = [&](const QString &p) {
+            if (p == abs(rel)) { hookRan = true; permit->store(false); }
+        };
+        std::optional<ConditionalWriteResult> result;
+        repo->writeConditional(write, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        beforeRenameHook() = {};
+        QVERIFY(hookRan);
+        QVERIFY(result->kind != ConditionalWriteKind::Saved);
+        QCOMPARE(readFile(abs(rel)), QByteArray("baseline"));
+    }
+
+    void recoveryFailureLeavesConditionalTargetUntouched() {
+        const QString rel = repo->create("", "recovery-first", "baseline");
+        const QString recoveryBlocker = m_state.filePath("recovery-is-a-file");
+        writeFile(recoveryBlocker, "block");
+        NoteRepository failingRecovery(m_root.path(), recoveryBlocker);
+        ConditionalWrite write{rel, fileIdOf(abs(rel)).toUtf8(), sha256("baseline"), "must remain local", {}};
+        std::optional<ConditionalWriteResult> result;
+        failingRecovery.writeConditional(write, [&](ConditionalWriteResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+        QCOMPARE(result->kind, ConditionalWriteKind::IoError);
+        QCOMPARE(readFile(abs(rel)), QByteArray("baseline"));
+    }
+
+    void conditionalWriteRefusesToOverwriteUnresolvedRecovery() {
+        for (bool removeTarget : {false, true}) {
+            const QString rel = repo->create("", removeTarget ? "draft-removed" : "draft-present", "baseline");
+            const QByteArray expectedFileId = fileIdOf(abs(rel)).toUtf8();
+            const QByteArray previous = "baseline";
+            QString err;
+            QVERIFY(repo->recovery().writePending(m_root.path(), rel, "preserved draft", &previous, 17, &err));
+            QVERIFY(repo->recovery().writeExternal(m_root.path(), rel, "preserved external", &err));
+            if (removeTarget) QVERIFY(QFile::remove(abs(rel)));
+            else writeFile(abs(rel), "disk changed");
+            const QString metaPath = m_state.path() + "/unresolved/"
+                + QString::fromLatin1(contentHash((m_root.path() + QChar(0) + rel).toUtf8()).toHex()) + "/meta.json";
+            QFile beforeMeta(metaPath);
+            QVERIFY(beforeMeta.open(QIODevice::ReadOnly));
+            const QByteArray metadata = beforeMeta.readAll();
+
+            ConditionalWrite write{rel, expectedFileId, sha256("baseline"), "new assistant bytes", {}};
+            std::optional<ConditionalWriteResult> result;
+            repo->writeConditional(write, [&](ConditionalWriteResult r) { result = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 5000);
+            QCOMPARE(result->kind, ConditionalWriteKind::Refused);
+            QFile afterMeta(metaPath);
+            QVERIFY(afterMeta.open(QIODevice::ReadOnly));
+            QCOMPARE(afterMeta.readAll(), metadata);
+            const auto drafts = repo->recovery().unresolved(m_root.path());
+            auto found = std::find_if(drafts.cbegin(), drafts.cend(), [&](const RecoveryEntry &e) { return e.relPath == rel; });
+            QVERIFY(found != drafts.cend());
+            QCOMPARE(found->local, QByteArray("preserved draft"));
+            QCOMPARE(found->external, QByteArray("preserved external"));
+            if (removeTarget) QVERIFY(!QFileInfo::exists(abs(rel)));
+            else QCOMPARE(readFile(abs(rel)), QByteArray("disk changed"));
+        }
+    }
+
+    void ordinarySaveQueuedBehindConditionalKeepsItsOldBaseline() {
+        Worker worker;
+        NoteRepository queuedRepo(m_root.path(), m_state.path(), nullptr, &worker);
+        const QString rel = queuedRepo.create("", "queued-draft", "baseline");
+        const NoteSnapshot base = queuedRepo.read(rel);
+        std::promise<void> entered;
+        std::promise<void> release;
+        auto releaseFuture = release.get_future().share();
+        worker.setBeforeDequeueHookForTest(Worker::Save, QString(), [&] {
+            entered.set_value();
+            releaseFuture.wait();
+        });
+        ConditionalWrite write{rel, fileIdOf(abs(rel)).toUtf8(), sha256("baseline"), "conditional bytes", {}};
+        std::optional<ConditionalWriteResult> conditional;
+        queuedRepo.writeConditional(write, [&](ConditionalWriteResult r) { conditional = r; });
+        if (entered.get_future().wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+            release.set_value();
+            QFAIL("worker did not reach the deterministic save gate");
+        }
+        QSignalSpy conflicts(&queuedRepo, &NoteRepository::conflict);
+        queuedRepo.save(rel, "editor draft", base.revision);
+        QVERIFY(queuedRepo.hasPending(rel));
+        release.set_value();
+        QTRY_VERIFY_WITH_TIMEOUT(conditional.has_value(), 5000);
+        QCOMPARE(conditional->kind, ConditionalWriteKind::Saved);
+        QTRY_COMPARE_WITH_TIMEOUT(conflicts.size(), 1, 5000);
+        QCOMPARE(readFile(abs(rel)), QByteArray("conditional bytes"));
+        const auto drafts = queuedRepo.recovery().unresolved(m_root.path());
+        auto found = std::find_if(drafts.cbegin(), drafts.cend(), [&](const RecoveryEntry &e) { return e.relPath == rel; });
+        QVERIFY(found != drafts.cend());
+        QCOMPARE(found->local, QByteArray("editor draft"));
+        QCOMPARE(found->external, QByteArray("conditional bytes"));
+    }
+
+    void savedSignalSaveCoalescesOverAnOlderPendingSave() {
+        for (bool hasOlderPending : {false, true}) {
+            Worker worker;
+            NoteRepository queuedRepo(m_root.path(), m_state.path(), nullptr, &worker);
+            const QString rel = queuedRepo.create("", hasOlderPending ? "signal-pending" : "signal-alone", "baseline");
+            const NoteSnapshot base = queuedRepo.read(rel);
+            std::promise<void> entered;
+            std::promise<void> release;
+            auto releaseFuture = release.get_future().share();
+            worker.setBeforeDequeueHookForTest(Worker::Save, QString(), [&] { entered.set_value(); releaseFuture.wait(); });
+            ConditionalWrite write{rel, fileIdOf(abs(rel)).toUtf8(), sha256("baseline"), "conditional B", {}};
+            std::optional<ConditionalWriteResult> conditional;
+            queuedRepo.writeConditional(write, [&](ConditionalWriteResult r) { conditional = r; });
+            if (entered.get_future().wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+                release.set_value();
+                QFAIL("worker did not reach the deterministic save gate");
+            }
+            QSignalSpy saved(&queuedRepo, &NoteRepository::saved);
+            QSignalSpy conflicts(&queuedRepo, &NoteRepository::conflict);
+            bool submittedNewer = false;
+            connect(&queuedRepo, &NoteRepository::saved, &queuedRepo, [&](const QString &path, quint64) {
+                if (path == rel && !submittedNewer) { submittedNewer = true; queuedRepo.save(rel, "newer D", base.revision); }
+            });
+            if (hasOlderPending) {
+                queuedRepo.save(rel, "older C", base.revision);
+                QVERIFY(queuedRepo.hasPending(rel));
+            }
+            release.set_value();
+            QTRY_VERIFY_WITH_TIMEOUT(conditional.has_value(), 5000);
+            QCOMPARE(conditional->kind, ConditionalWriteKind::Saved);
+            QTRY_COMPARE_WITH_TIMEOUT(conflicts.size(), 1, 5000);
+            QCOMPARE(saved.size(), 1); // only conditional B was saved
+            QCOMPARE(readFile(abs(rel)), QByteArray("conditional B"));
+            const auto drafts = queuedRepo.recovery().unresolved(m_root.path());
+            auto found = std::find_if(drafts.cbegin(), drafts.cend(), [&](const RecoveryEntry &e) { return e.relPath == rel; });
+            QVERIFY(found != drafts.cend());
+            QCOMPARE(found->local, QByteArray("newer D"));
+            QCOMPARE(found->external, QByteArray("conditional B"));
+        }
+    }
+
+    void conditionalCompletionDoesNotDrainWhileReentrantSaveIsInflight() {
+        Worker worker;
+        NoteRepository queuedRepo(m_root.path(), m_state.path(), nullptr, &worker);
+        const QString rel = queuedRepo.create("", "signal-drain", "baseline");
+        const NoteSnapshot base = queuedRepo.read(rel);
+        std::promise<void> entered;
+        std::promise<void> release;
+        auto releaseFuture = release.get_future().share();
+        struct ReleaseOnExit {
+            std::promise<void> &promise;
+            ~ReleaseOnExit() { try { promise.set_value(); } catch (...) {} }
+        } releaseOnExit{release};
+
+        ConditionalWrite write{rel, fileIdOf(abs(rel)).toUtf8(), sha256("baseline"), "conditional B", {}};
+        std::optional<ConditionalWriteResult> conditional;
+        QSignalSpy conflicts(&queuedRepo, &NoteRepository::conflict);
+        bool submitted = false;
+        connect(&queuedRepo, &NoteRepository::saved, &queuedRepo, [&](const QString &path, quint64) {
+            if (path != rel || submitted) return;
+            submitted = true;
+            worker.setBeforeDequeueHookForTest(Worker::Save, QString(), [&] {
+                entered.set_value();
+                releaseFuture.wait();
+            });
+            queuedRepo.save(rel, "newer D", base.revision);
+            queuedRepo.save(rel, "latest E", base.revision);
+            QVERIFY(queuedRepo.hasPending(rel));
+        });
+        queuedRepo.writeConditional(write, [&](ConditionalWriteResult r) { conditional = r; });
+
+        QTRY_VERIFY_WITH_TIMEOUT(conditional.has_value(), 5000);
+        QCOMPARE(conditional->kind, ConditionalWriteKind::Saved);
+        QCOMPARE(entered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        QVERIFY(queuedRepo.hasPending(rel));
+        QCOMPARE(readFile(abs(rel)), QByteArray("conditional B"));
+        release.set_value();
+        QTRY_COMPARE_WITH_TIMEOUT(conflicts.size(), 2, 5000);
+        QCOMPARE(readFile(abs(rel)), QByteArray("conditional B"));
+        const auto drafts = queuedRepo.recovery().unresolved(m_root.path());
+        auto found = std::find_if(drafts.cbegin(), drafts.cend(), [&](const RecoveryEntry &e) { return e.relPath == rel; });
+        QVERIFY(found != drafts.cend());
+        QCOMPARE(found->local, QByteArray("latest E"));
+        QCOMPARE(found->external, QByteArray("conditional B"));
+    }
+
+    void staleReentrantSaveCannotRecreateDeletedTarget() {
+        Worker worker;
+        NoteRepository queuedRepo(m_root.path(), m_state.path(), nullptr, &worker);
+        const QString rel = queuedRepo.create("", "signal-deleted", "baseline");
+        const NoteSnapshot base = queuedRepo.read(rel);
+        std::promise<void> entered;
+        std::promise<void> release;
+        auto releaseFuture = release.get_future().share();
+        worker.setBeforeDequeueHookForTest(Worker::Save, QString(), [&] { entered.set_value(); releaseFuture.wait(); });
+        ConditionalWrite write{rel, fileIdOf(abs(rel)).toUtf8(), sha256("baseline"), "conditional B", {}};
+        std::optional<ConditionalWriteResult> conditional;
+        queuedRepo.writeConditional(write, [&](ConditionalWriteResult r) { conditional = r; });
+        if (entered.get_future().wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+            release.set_value();
+            QFAIL("worker did not reach the deterministic save gate");
+        }
+        QSignalSpy saved(&queuedRepo, &NoteRepository::saved);
+        QSignalSpy failed(&queuedRepo, &NoteRepository::saveFailed);
+        queuedRepo.save(rel, "older C", base.revision);
+        bool submittedNewer = false;
+        connect(&queuedRepo, &NoteRepository::saved, &queuedRepo, [&](const QString &path, quint64) {
+            if (path == rel && !submittedNewer) {
+                submittedNewer = true;
+                QFile::remove(abs(rel));
+                queuedRepo.save(rel, "newer D", base.revision);
+            }
+        });
+        release.set_value();
+        QTRY_VERIFY_WITH_TIMEOUT(conditional.has_value(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 5000);
+        QCOMPARE(saved.size(), 1);
+        QVERIFY(!QFileInfo::exists(abs(rel)));
+        const auto drafts = queuedRepo.recovery().unresolved(m_root.path());
+        auto found = std::find_if(drafts.cbegin(), drafts.cend(), [&](const RecoveryEntry &e) { return e.relPath == rel; });
+        QVERIFY(found != drafts.cend());
+        QCOMPARE(found->local, QByteArray("newer D"));
+    }
+
     // D1: an external atomic replace landing between the conflict check and the rename must not be lost.
     void externalWriteBetweenCheckAndRenameIsKept() {
         QString rel = repo->create("", "race", "base\n");
@@ -449,6 +859,245 @@ private slots:
         int i = 0;
         while (t.elapsed() < 1500 && ext.isEmpty()) { replaceAtomically(abs(rel), QByteArray::number(++i)); QTest::qWait(50); }
         QVERIFY2(!ext.isEmpty() && t.elapsed() < 1200, qPrintable(QString::number(t.elapsed())));
+    }
+
+    // Secure-save admission binds the live repository baseline to the exact disk snapshot.
+    void secureSaveAdmissionRequiresExactBaselineAndDoesNotResetIt() {
+        const QString rel = repo->create("", "guarded", "baseline");
+        const auto disk = repo->read(rel);
+        ConditionalSnapshot expected;
+        QVERIFY(repo->readConditionalSnapshot(rel, &expected));
+        QString error;
+        QVERIFY(repo->enableSecureSaves(rel, disk.revision, expected, &error));
+
+        const QString other = repo->create("", "other", "different");
+        const auto otherDisk = repo->read(other);
+        ConditionalSnapshot wrong;
+        QVERIFY(repo->readConditionalSnapshot(other, &wrong));
+        QVERIFY(!repo->enableSecureSaves(rel, otherDisk.revision, wrong, &error));
+        QVERIFY(!error.isEmpty());
+        QSignalSpy saved(repo.get(), &NoteRepository::saved);
+        const auto rev = repo->save(rel, "first guarded write", disk.revision);
+        QVERIFY(saved.wait(5000));
+        QCOMPARE(saved.first().at(1).toULongLong(), rev);
+        QCOMPARE(readFile(abs(rel)), QByteArray("first guarded write"));
+    }
+
+    // Core guarding survives watcher State deletion and blocks parent-symlink redirection.
+    void secureSaveGuardSurvivesUnwatchRewatchAndParentSwap() {
+        QDir().mkpath(abs("folder"));
+        writeFile(abs("folder/n.md"), "base");
+        const auto disk = repo->read("folder/n.md");
+        ConditionalSnapshot expected;
+        QVERIFY(repo->readConditionalSnapshot("folder/n.md", &expected));
+        QString error;
+        QVERIFY(repo->enableSecureSaves("folder/n.md", disk.revision, expected, &error));
+        repo->unwatch("folder/n.md");
+        repo->watch("folder/n.md");
+
+        const QString outside = m_root.path() + "-outside";
+        QDir().mkpath(outside);
+        writeFile(outside + "/n.md", "outside sentinel");
+        QVERIFY(QDir(abs("folder")).rename(abs("folder"), abs("folder.saved")));
+        QVERIFY(::symlink(QFile::encodeName(outside).constData(), QFile::encodeName(abs("folder")).constData()) == 0);
+
+        QSignalSpy saved(repo.get(), &NoteRepository::saved);
+        QSignalSpy failed(repo.get(), &NoteRepository::saveFailed);
+        repo->save("folder/n.md", "assisted bytes", disk.revision);
+        QTRY_VERIFY_WITH_TIMEOUT(saved.size() + failed.size() == 1, 5000);
+        QCOMPARE(readFile(outside + "/n.md"), QByteArray("outside sentinel"));
+        QString copyError;
+        QVERIFY(repo->createSecureCopy("folder", "guarded copy", "assisted copy", &copyError).isEmpty());
+        QVERIFY(!copyError.isEmpty());
+        QCOMPARE(readFile(outside + "/guarded copy.md"), QByteArray("<missing>"));
+
+        QVERIFY(QFile::remove(abs("folder")));
+        QVERIFY(QDir().rename(abs("folder.saved"), abs("folder")));
+        repo->retry("folder/n.md");
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(readFile(abs("folder/n.md")), QByteArray("assisted bytes"));
+        QCOMPARE(readFile(outside + "/n.md"), QByteArray("outside sentinel"));
+    }
+
+    void secureSaveReleaseIsExplicitAndRequiresSettledRepository() {
+        const QString rel = repo->create("", "lifecycle", "base");
+        const auto disk = repo->read(rel);
+        ConditionalSnapshot expected;
+        QVERIFY(repo->readConditionalSnapshot(rel, &expected));
+        QVERIFY(repo->enableSecureSaves(rel, disk.revision, expected));
+        repo->watch(rel);
+        repo->save(rel, "pending");
+        QVERIFY(!repo->releaseSecureSaves(rel));
+        QSignalSpy saved(repo.get(), &NoteRepository::saved);
+        QTRY_VERIFY_WITH_TIMEOUT(saved.size() == 1, 5000);
+        QVERIFY(!repo->releaseSecureSaves(rel));
+        repo->unwatch(rel);
+        QVERIFY(repo->releaseSecureSaves(rel));
+    }
+
+    void sequentialGuardedAutosavesUseAuthenticatedPredecessorIdentity() {
+        const QString rel = repo->create("", "sequence", "base");
+        const auto disk = repo->read(rel);
+        ConditionalSnapshot expected;
+        QVERIFY(repo->readConditionalSnapshot(rel, &expected));
+        QVERIFY(repo->enableSecureSaves(rel, disk.revision, expected));
+        QSignalSpy saved(repo.get(), &NoteRepository::saved);
+        const quint64 first = repo->save(rel, "first", disk.revision);
+        const quint64 second = repo->save(rel, "second", first);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QCOMPARE(saved.at(0).at(1).toULongLong(), first);
+        QCOMPARE(saved.at(1).at(1).toULongLong(), second);
+        QCOMPARE(readFile(abs(rel)), QByteArray("second"));
+    }
+
+    void guardedForceAndRecreateStayOnSecurePrimitive() {
+        const QString rel = repo->create("", "force", "base");
+        const auto disk = repo->read(rel);
+        ConditionalSnapshot expected;
+        QVERIFY(repo->readConditionalSnapshot(rel, &expected));
+        QVERIFY(repo->enableSecureSaves(rel, disk.revision, expected));
+        QSignalSpy saved(repo.get(), &NoteRepository::saved);
+
+        writeFile(abs(rel), "external");
+        repo->save(rel, "replace disk", disk.revision, true);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 5000);
+        QCOMPARE(readFile(abs(rel)), QByteArray("replace disk"));
+
+        QFile::remove(abs(rel));
+        repo->save(rel, "recreated", saved.last().at(1).toULongLong(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 2, 5000);
+        QCOMPARE(readFile(abs(rel)), QByteArray("recreated"));
+    }
+
+    void guardedAdmissionRejectsMissingOldRevisionAndCapacityWithoutEviction() {
+        const QString rel = repo->create("", "cap-first", "base");
+        auto first = repo->read(rel);
+        ConditionalSnapshot firstDisk;
+        QVERIFY(repo->readConditionalSnapshot(rel, &firstDisk));
+        QVERIFY(!repo->enableSecureSaves(rel, first.revision + 1, firstDisk));
+        QVERIFY(repo->enableSecureSaves(rel, first.revision, firstDisk));
+
+        const QString neverRead = repo->create("", "never-read", "bytes");
+        ConditionalSnapshot absentBaseline;
+        QVERIFY(repo->readConditionalSnapshot(neverRead, &absentBaseline));
+        QVERIFY(!repo->enableSecureSaves(neverRead, 0, absentBaseline));
+
+        for (int i = 0; i < 256; ++i) {
+            const QString path = QString("cap-%1.md").arg(i);
+            writeFile(abs(path), "x");
+            const auto snapshot = repo->read(path);
+            ConditionalSnapshot secure;
+            QVERIFY(repo->readConditionalSnapshot(path, &secure));
+            if (i == 255) QVERIFY(!repo->enableSecureSaves(path, snapshot.revision, secure));
+            else QVERIFY(repo->enableSecureSaves(path, snapshot.revision, secure));
+        }
+        QSignalSpy saved(repo.get(), &NoteRepository::saved);
+        repo->save(rel, "still guarded", first.revision);
+        QVERIFY(saved.wait(5000));
+        QCOMPARE(readFile(abs(rel)), QByteArray("still guarded"));
+    }
+
+    void secureRootPinsOnFirstUseAfterNormalCreationAndRejectsLaterSwap() {
+        QTemporaryDir parent;
+        const QString library = parent.path() + "/late-library";
+        const QString state = parent.path() + "/state";
+        NoteRepository late(library, state);
+        const QString rel = late.create("", "first", "base");
+        QVERIFY(!rel.isEmpty());
+        const auto baseline = late.read(rel);
+        ConditionalSnapshot disk;
+        QVERIFY(late.readConditionalSnapshot(rel, &disk));
+        QVERIFY(late.enableSecureSaves(rel, baseline.revision, disk));
+
+        const QString moved = parent.path() + "/moved-library";
+        QVERIFY(QDir().rename(library, moved));
+        const QString outside = parent.path() + "/outside";
+        QDir().mkpath(outside);
+        writeFile(outside + "/first.md", "outside sentinel");
+        QVERIFY(::symlink(QFile::encodeName(outside).constData(), QFile::encodeName(library).constData()) == 0);
+
+        QSignalSpy saved(&late, &NoteRepository::saved);
+        QSignalSpy failed(&late, &NoteRepository::saveFailed);
+        late.save(rel, "must stay pinned", baseline.revision);
+        QTRY_VERIFY_WITH_TIMEOUT(saved.size() + failed.size() == 1, 5000);
+        QCOMPARE(readFile(outside + "/first.md"), QByteArray("outside sentinel"));
+    }
+
+    void secureSaveGuardTransfersAcrossSafeRename() {
+        QDir().mkpath(abs("renamed"));
+        writeFile(abs("source.md"), "base");
+        const auto baseline = repo->read("source.md");
+        ConditionalSnapshot disk;
+        QVERIFY(repo->readConditionalSnapshot("source.md", &disk));
+        QVERIFY(repo->enableSecureSaves("source.md", baseline.revision, disk));
+        QString error;
+        QVERIFY2(repo->rename("source.md", "renamed/destination.md", &error), qPrintable(error));
+        QSignalSpy saved(repo.get(), &NoteRepository::saved);
+        repo->save("renamed/destination.md", "guard stayed with inode");
+        QVERIFY(saved.wait(5000));
+        QCOMPARE(readFile(abs("renamed/destination.md")), QByteArray("guard stayed with inode"));
+    }
+
+    void onlyClaimedLiveSessionMayAdmitItsOwnRecoveryDraft() {
+        const QString owned = repo->create("", "owned-draft", "base");
+        const auto baseline = repo->read(owned);
+        ConditionalSnapshot disk;
+        QVERIFY(repo->readConditionalSnapshot(owned, &disk));
+        QString error;
+        QVERIFY(repo->recovery().writePending(m_root.path(), owned, "restored local", &baseline.bytes,
+                                              baseline.revision, &error));
+        repo->watch(owned);
+        repo->claimLiveRecoveryDraft(owned, "wrong restored local", baseline.revision);
+        QVERIFY(!repo->enableSecureSaves(owned, baseline.revision, disk, &error));
+        repo->claimLiveRecoveryDraft(owned, "restored local", baseline.revision + 1);
+        QVERIFY(!repo->enableSecureSaves(owned, baseline.revision, disk, &error));
+        repo->claimLiveRecoveryDraft(owned, "restored local", baseline.revision);
+        QVERIFY(repo->recovery().writePending(m_root.path(), owned, "changed after claim", &baseline.bytes,
+                                              baseline.revision, &error));
+        QVERIFY(!repo->enableSecureSaves(owned, baseline.revision, disk, &error));
+        QVERIFY(repo->recovery().writePending(m_root.path(), owned, "restored local", &baseline.bytes,
+                                              baseline.revision, &error));
+        repo->claimLiveRecoveryDraft(owned, "restored local", baseline.revision);
+        repo->claimLiveRecoveryDraft(owned, "different editor payload", baseline.revision);
+        QVERIFY(!repo->enableSecureSaves(owned, baseline.revision, disk, &error));
+        repo->claimLiveRecoveryDraft(owned, "restored local", baseline.revision);
+        QVERIFY2(repo->enableSecureSaves(owned, baseline.revision, disk, &error), qPrintable(error));
+        repo->resolveRecovery(owned);
+
+        const QString unrelated = repo->create("", "unrelated-draft", "base");
+        const auto otherBaseline = repo->read(unrelated);
+        ConditionalSnapshot otherDisk;
+        QVERIFY(repo->readConditionalSnapshot(unrelated, &otherDisk));
+        QVERIFY(repo->recovery().writePending(m_root.path(), unrelated, "crashed local", &otherBaseline.bytes,
+                                              otherBaseline.revision, &error));
+        QVERIFY(!repo->enableSecureSaves(unrelated, otherBaseline.revision, otherDisk, &error));
+        QVERIFY(!error.isEmpty());
+
+        const QString externallyChanged = repo->create("", "external-draft", "base");
+        const auto externalBaseline = repo->read(externallyChanged);
+        ConditionalSnapshot externalDisk;
+        QVERIFY(repo->readConditionalSnapshot(externallyChanged, &externalDisk));
+        QVERIFY(repo->recovery().writePending(m_root.path(), externallyChanged, "local draft",
+                                              &externalBaseline.bytes, externalBaseline.revision, &error));
+        repo->watch(externallyChanged);
+        repo->claimLiveRecoveryDraft(externallyChanged, "local draft", externalBaseline.revision);
+        QVERIFY(repo->recovery().writeExternal(m_root.path(), externallyChanged, "new external version", &error));
+        QVERIFY(!repo->enableSecureSaves(externallyChanged, externalBaseline.revision, externalDisk, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void secureCopyPreservesExistingUnresolvedDestinationDraft() {
+        const QString target = "copy.md";
+        QString error;
+        QVERIFY(repo->recovery().writePending(m_root.path(), target, "prior local draft", nullptr, 0, &error));
+        const QString created = repo->createSecureCopy("", "copy", "new assisted copy", &error);
+        if (!created.isEmpty()) QVERIFY(created != target); // safe collision handling may choose the next name
+        else QVERIFY(!error.isEmpty());
+        bool preserved = false;
+        for (const auto &draft : repo->recovery().unresolved(m_root.path())) {
+            if (draft.relPath == target) preserved = draft.local == QByteArray("prior local draft") && !draft.hadDisk;
+        }
+        QVERIFY(preserved);
     }
 };
 QTEST_MAIN(RepositoryTest)

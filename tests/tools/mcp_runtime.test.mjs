@@ -105,6 +105,9 @@ test('limits service request and response frames to the documented bounds', asyn
   process.env.HN_READ_DESCRIPTOR = f.descriptor;
   await assert.rejects(requestReadService('read_note', { path: 'x'.repeat(70_000) }),
     (error) => error.code === 'oversized_request');
+  await assert.rejects(requestReadService('create_note', {
+    title: 'x', content: '\ud800'.repeat(11_000), operationId: '0'.repeat(36), writeEpoch: '1'.repeat(36),
+  }), (error) => error.code === 'oversized_request', 'JSON surrogate escapes and the full envelope count toward 64 KiB');
 });
 
 test('rejects a native response frame larger than 8 MiB', async (t) => {

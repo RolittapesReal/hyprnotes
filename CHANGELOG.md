@@ -1,5 +1,13 @@
 # Release notes
 
+## 0.5.0 — 2026-11-07
+
+- Add a separate opt-in assistant editing grant and app-owned note write facade for create, append and update operations.
+- Track retry receipts and operation status so clients can distinguish an accepted request, an editor change and a completed save.
+- Keep the current search query and filters after Retry, distinguish genuine no-results from an error, and return focus to the editor after moving a sticky note to the Organizer.
+- Fit Assistants connection and guidance panels at large text sizes and in compact Settings windows.
+- Scoped functional acceptance is complete. The installed 0.5.0-1 package passed host-side integrity verification and a private offscreen smoke using the installed app and companion. The smoke used persisted grant fixtures; it did not exercise Settings consent UI or real-profile upgrade preservation. Public release entries and signed assets have not been created. See [testing.md](docs/testing.md) for limits.
+
 ## 0.4.0 — 2026-11-03
 
 - Add opt-in, persistent read-only assistant access for the selected library through a local MCP companion. Settings → Assistants provides the switch and connection instructions.
@@ -9,7 +17,7 @@
 - Keep compact Settings focus in the expected page after its selector is used.
 - Keep empty external recovery copies intact and show unresolved recovery failures in a dismissible Organizer notice.
 
-This entry describes the 0.4.0 source version. The public 0.4.0 tag and signed package have not been published. A machine that still has 0.3.0 installed remains on that version until its owner installs an update.
+The 0.4.0 tag is pushed. Its GitHub release entry and signed package assets remain pending.
 
 ## 0.3.0 — 2026-10-24
 
@@ -19,7 +27,7 @@ This entry describes the 0.4.0 source version. The public 0.4.0 tag and signed p
 - Add read-only Note details with the full title, file path and every tag. In a sticky, Shift+F10 opens the note menu for keyboard access.
 - Explain that Rename file changes the Markdown filename and leaves the heading alone. The confirmation button now says “Rename file”.
 
-The bounded UI changes and scoped live acceptance are complete in the local checkout. The public 0.3.0 tag and signed package have not been published.
+The 0.3.0 tag is pushed. Its GitHub release entry and signed package assets remain pending.
 
 ## 0.2.2
 

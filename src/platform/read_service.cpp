@@ -92,6 +92,10 @@ bool exactKeys(const QJsonObject &object, std::initializer_list<QString> keys) {
   return true;
 }
 
+bool validUtf16(const QString &value) {
+  return QString::fromUtf8(value.toUtf8()) == value;
+}
+
 RequestData decodeRequest(const QByteArray &payload) {
   RequestData result;
   QJsonParseError parseError{};
@@ -176,6 +180,81 @@ RequestData decodeRequest(const QByteArray &payload) {
     if (!valid) {
       result.errorCode = QStringLiteral("malformed_request");
       result.errorMessage = QStringLiteral("search_notes arguments are malformed.");
+    }
+  } else if (result.operation == QStringLiteral("create_note")) {
+    const QSet<QString> allowed{QStringLiteral("title"), QStringLiteral("folder"),
+                                QStringLiteral("content"), QStringLiteral("operationId"),
+                                QStringLiteral("writeEpoch")};
+    bool valid = args.contains(QStringLiteral("title")) && args.contains(QStringLiteral("content"))
+        && args.contains(QStringLiteral("operationId")) && args.contains(QStringLiteral("writeEpoch"));
+    for (auto it = args.constBegin(); it != args.constEnd(); ++it)
+      if (!allowed.contains(it.key())) valid = false;
+    const QJsonValue title = args.value(QStringLiteral("title"));
+    const QJsonValue folder = args.value(QStringLiteral("folder"));
+    const QJsonValue content = args.value(QStringLiteral("content"));
+    const QJsonValue operationId = args.value(QStringLiteral("operationId"));
+    const QJsonValue writeEpoch = args.value(QStringLiteral("writeEpoch"));
+    if ((title.isString() && !validUtf16(title.toString()))
+        || (folder.isString() && !validUtf16(folder.toString()))
+        || (content.isString() && !validUtf16(content.toString()))) {
+      result.errorCode = QStringLiteral("invalid_utf16");
+      result.errorMessage = QStringLiteral("Write text contains an invalid UTF-16 surrogate sequence.");
+      return result;
+    }
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
+    valid = valid && title.isString() && title.toString().toUtf8().size() <= 4096
+        && content.isString() && content.toString().toUtf8().size() <= ReadServiceLimits::MaxRequestBytes
+        && operationId.isString() && uuid.match(operationId.toString()).hasMatch()
+        && writeEpoch.isString() && uuid.match(writeEpoch.toString()).hasMatch();
+    if (args.contains(QStringLiteral("folder")))
+      valid = valid && folder.isString() && folder.toString().toUtf8().size() <= 4096;
+    if (!valid) {
+      result.errorCode = QStringLiteral("malformed_request");
+      result.errorMessage = QStringLiteral("create_note arguments are malformed.");
+    }
+  } else if (result.operation == QStringLiteral("append_note") || result.operation == QStringLiteral("update_note")) {
+    const QSet<QString> allowed{QStringLiteral("path"), QStringLiteral("content"),
+                                QStringLiteral("writeRevision"), QStringLiteral("operationId"),
+                                QStringLiteral("writeEpoch")};
+    bool valid = args.size() == allowed.size();
+    for (auto it = args.constBegin(); it != args.constEnd(); ++it)
+      if (!allowed.contains(it.key())) valid = false;
+    const QJsonValue path = args.value(QStringLiteral("path"));
+    const QJsonValue content = args.value(QStringLiteral("content"));
+    const QJsonValue revision = args.value(QStringLiteral("writeRevision"));
+    const QJsonValue operationId = args.value(QStringLiteral("operationId"));
+    const QJsonValue writeEpoch = args.value(QStringLiteral("writeEpoch"));
+    if ((path.isString() && !validUtf16(path.toString()))
+        || (content.isString() && !validUtf16(content.toString()))) {
+      result.errorCode = QStringLiteral("invalid_utf16");
+      result.errorMessage = QStringLiteral("Write text contains an invalid UTF-16 surrogate sequence.");
+      return result;
+    }
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
+    static const QRegularExpression hash(QStringLiteral("^[0-9a-f]{64}$"));
+    valid = valid && path.isString() && !path.toString().isEmpty()
+        && path.toString().toUtf8().size() <= 4096
+        && content.isString() && content.toString().toUtf8().size() <= ReadServiceLimits::MaxRequestBytes
+        && revision.isString() && hash.match(revision.toString()).hasMatch()
+        && operationId.isString() && uuid.match(operationId.toString()).hasMatch()
+        && writeEpoch.isString() && uuid.match(writeEpoch.toString()).hasMatch();
+    if (!valid) {
+      result.errorCode = QStringLiteral("malformed_request");
+      result.errorMessage = result.operation + QStringLiteral(" arguments are malformed.");
+    }
+  } else if (result.operation == QStringLiteral("get_operation_status")) {
+    const QSet<QString> allowed{QStringLiteral("operationId"), QStringLiteral("writeEpoch")};
+    const QJsonValue operationId = args.value(QStringLiteral("operationId"));
+    const QJsonValue writeEpoch = args.value(QStringLiteral("writeEpoch"));
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"));
+    bool valid = args.size() == allowed.size();
+    for (auto it = args.constBegin(); it != args.constEnd(); ++it)
+      if (!allowed.contains(it.key())) valid = false;
+    valid = valid && operationId.isString() && uuid.match(operationId.toString()).hasMatch()
+        && writeEpoch.isString() && uuid.match(writeEpoch.toString()).hasMatch();
+    if (!valid) {
+      result.errorCode = QStringLiteral("malformed_request");
+      result.errorMessage = QStringLiteral("get_operation_status arguments are malformed.");
     }
   } else {
     result.errorCode = QStringLiteral("unsupported_operation");

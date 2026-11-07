@@ -17,8 +17,7 @@ using namespace apptest;
 using namespace hn::app;
 
 namespace {
-QJsonObject exchange(AppController &controller, const QJsonObject &body) {
-    const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+QJsonObject exchangePayload(AppController &controller, const QByteArray &payload) {
     QByteArray frame(4, '\0');
     const quint32 length = qToBigEndian<quint32>(quint32(payload.size()));
     std::memcpy(frame.data(), &length, sizeof(length));
@@ -47,6 +46,10 @@ QJsonObject exchange(AppController &controller, const QJsonObject &body) {
     const QByteArray response = socket.read(responseLength);
     const auto document = QJsonDocument::fromJson(response);
     return document.isObject() ? document.object() : QJsonObject{};
+}
+
+QJsonObject exchange(AppController &controller, const QJsonObject &body) {
+    return exchangePayload(controller, QJsonDocument(body).toJson(QJsonDocument::Compact));
 }
 
 QJsonObject request(AppController &controller, const QString &id, const QString &operation,
@@ -198,6 +201,60 @@ private slots:
                  QStringLiteral("unsupported_operation"));
         QVERIFY(!unsupported.contains(QStringLiteral("result")));
         QVERIFY(!QJsonDocument(unsupported).toJson().contains("secret"));
+    }
+
+    void writeProtocolRejectsMalformedFieldsAndUtf16BeforeFacadeConversion() {
+        Lib lib;
+        lib.write("note.md", "unchanged\n");
+        auto options = lib.opts();
+        options.readServiceEndpoint = lib.dir.filePath("runtime/read.sock");
+        QVERIFY(prepareEndpointParent(options.readServiceEndpoint));
+        AppController controller(options);
+        QCOMPARE(controller.setReadAccessEnabled(true), ReadError::None);
+
+        const QString prefix = QStringLiteral("{\"version\":1,\"id\":\"wire\",\"capability\":\"")
+            + controller.readServiceCapability()
+            + QStringLiteral("\",\"operation\":\"create_note\",\"arguments\":");
+        const auto raw = [&](const QByteArray &arguments) {
+            return exchangePayload(controller, prefix.toUtf8() + arguments + '}');
+        };
+
+        const QJsonObject missing = raw(QByteArrayLiteral("{\"title\":\"x\",\"content\":\"x\",\"operationId\":\"00000000-0000-4000-8000-000000000001\"}"));
+        QVERIFY(!missing.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(missing.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString(),
+                 QStringLiteral("malformed_request"));
+        const QJsonObject extra = raw(QByteArrayLiteral("{\"title\":\"x\",\"content\":\"x\",\"operationId\":\"00000000-0000-4000-8000-000000000001\",\"writeEpoch\":\"00000000-0000-4000-8000-000000000002\",\"extra\":true}"));
+        QVERIFY(!extra.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(extra.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString(),
+                 QStringLiteral("malformed_request"));
+
+        for (const QByteArray &invalid : {
+                 QByteArrayLiteral("{\"title\":\"\\uD800\",\"content\":\"x\",\"operationId\":\"00000000-0000-4000-8000-000000000001\",\"writeEpoch\":\"00000000-0000-4000-8000-000000000002\"}"),
+                 QByteArrayLiteral("{\"title\":\"x\",\"content\":\"\\uD800\",\"operationId\":\"00000000-0000-4000-8000-000000000001\",\"writeEpoch\":\"00000000-0000-4000-8000-000000000002\"}"),
+             }) {
+            const QJsonObject refused = raw(invalid);
+            QVERIFY(!refused.value(QStringLiteral("ok")).toBool());
+            QCOMPARE(refused.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString(),
+                     QStringLiteral("invalid_utf16"));
+        }
+
+        const QByteArray invalidPath = QByteArrayLiteral("{\"path\":\"\\uD800.md\",\"content\":\"x\",\"writeRevision\":\"")
+            + QByteArray(64, '0') + QByteArrayLiteral("\",\"operationId\":\"00000000-0000-4000-8000-000000000001\",\"writeEpoch\":\"00000000-0000-4000-8000-000000000002\"}");
+        const QByteArray pathPrefix = QByteArrayLiteral("{\"version\":1,\"id\":\"wire\",\"capability\":\"")
+            + controller.readServiceCapability().toLatin1()
+            + QByteArrayLiteral("\",\"operation\":\"append_note\",\"arguments\":");
+        const QJsonObject badPath = exchangePayload(controller, pathPrefix + invalidPath + '}');
+        QVERIFY(!badPath.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(badPath.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString(),
+                 QStringLiteral("invalid_utf16"));
+
+        const QJsonObject valid = raw(QByteArrayLiteral("{\"title\":\"allowed\",\"content\":\"safe\",\"operationId\":\"00000000-0000-4000-8000-000000000001\",\"writeEpoch\":\"00000000-0000-4000-8000-000000000002\"}"));
+        QVERIFY(!valid.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(valid.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toString(),
+                 QStringLiteral("editing_disabled"));
+        QFile file(lib.notes + QStringLiteral("/note.md"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("unchanged\n"));
     }
 
     void persistedGrantRestartsWithRotatedCapabilityAndRevocationStopsEndpoint() {

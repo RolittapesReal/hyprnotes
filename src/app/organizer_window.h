@@ -110,6 +110,8 @@ private:
     int m_searches = 0, m_lastOffset = 0;
     bool m_syncing = false, m_titled = false, m_rebasePending = false;
     bool m_emptyClearsFilters = false; // dispatch the action currently displayed, even while new results are pending
+    bool m_emptyRetriesSearch = false;
+    QString m_searchError;
     int m_total = 0;
     QHBoxLayout *m_root = nullptr;
     QWidget *m_railCol = nullptr, *m_listCol = nullptr, *m_editorCol = nullptr, *m_railLine = nullptr;

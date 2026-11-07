@@ -23,7 +23,8 @@ qint64 regionBytes(const Region &r)
 
 qint64 txBytes(const Tx &t)
 {
-    return regionBytes(t.before) + regionBytes(t.after) + qint64(t.textBefore.size() + t.textAfter.size()) * 2 + 256;
+    return regionBytes(t.before) + regionBytes(t.after) + qint64(t.textBefore.size() + t.textAfter.size()) * 2
+        + t.bytesBefore.size() + t.bytesAfter.size() + qint64(t.listIdsBefore.size()) * 12 + 256;
 }
 
 Region captureRegion(QTextDocument *doc, int startBlock, int count, int epoch)
@@ -108,7 +109,11 @@ bool TxHistory::spill(Tx &t)
         QDataStream s(f.get());
         writeRegion(s, t.before);
         writeRegion(s, t.after);
-        s << t.textBefore << t.textAfter;
+        s << t.textBefore << t.textAfter << t.bytesBefore << t.bytesAfter << qint32(t.listIdsBefore.size());
+        for (const auto &p : t.listIdsBefore) s << qint32(p.first) << qint32(p.second);
+        s
+          << qint32(t.modeFrom) << qint32(t.modeTo) << qint32(t.curBeforePos) << qint32(t.curBeforeAnchor)
+          << qint32(t.curAfterPos) << qint32(t.curAfterAnchor) << qint32(t.scrollBefore) << qint32(t.scrollAfter);
     }
     if (!f->flush() || f->error() != QFileDevice::NoError) { m_err = f->errorString(); return false; }
     t.spill = f;
@@ -116,6 +121,9 @@ bool TxHistory::spill(Tx &t)
     t.after.blocks.clear();
     t.textBefore.clear();
     t.textAfter.clear();
+    t.bytesBefore.clear();
+    t.bytesAfter.clear();
+    t.listIdsBefore.clear();
     t.payload = 512;
     return true;
 }
@@ -127,7 +135,25 @@ void TxHistory::load(Tx &t)
     QDataStream s(t.spill.get());
     t.before = readRegion(s);
     t.after = readRegion(s);
-    s >> t.textBefore >> t.textAfter;
+    qint32 modeFrom = 0, modeTo = 0, beforePos = 0, beforeAnchor = 0, afterPos = 0, afterAnchor = 0;
+    qint32 scrollBefore = 0, scrollAfter = 0;
+    qint32 listCount = 0;
+    s >> t.textBefore >> t.textAfter >> t.bytesBefore >> t.bytesAfter >> listCount;
+    t.listIdsBefore.clear();
+    for (int i = 0; i < listCount; ++i) {
+        qint32 id = -1, block = -1;
+        s >> id >> block;
+        t.listIdsBefore.append({id, block});
+    }
+    s >> modeFrom >> modeTo >> beforePos >> beforeAnchor >> afterPos >> afterAnchor >> scrollBefore >> scrollAfter;
+    t.modeFrom = modeFrom;
+    t.modeTo = modeTo;
+    t.curBeforePos = beforePos;
+    t.curBeforeAnchor = beforeAnchor;
+    t.curAfterPos = afterPos;
+    t.curAfterAnchor = afterAnchor;
+    t.scrollBefore = scrollBefore;
+    t.scrollAfter = scrollAfter;
 }
 
 bool TxHistory::canSpill(QString *err) const
@@ -184,6 +210,23 @@ TxHistory::PushResult TxHistory::push(Tx tx)
         clear();
         return PushResult::SpillFailed;
     }
+    return pushPrepared(std::move(tx));
+}
+
+bool TxHistory::prepare(Tx &tx, QString *err)
+{
+    tx.time = now();
+    tx.payload = txBytes(tx);
+    if (tx.payload <= kMaxBytes || spill(tx)) return true;
+    if (err) *err = m_err;
+    return false;
+}
+
+TxHistory::PushResult TxHistory::pushPrepared(Tx tx)
+{
+    while (int(m_txs.size()) > m_pos) { m_bytes -= m_txs.back().payload; m_txs.pop_back(); }
+    if (tx.payload <= 0) tx.payload = txBytes(tx);
+    m_noMerge = false;
     m_bytes += tx.payload;
     m_txs.push_back(std::move(tx));
     m_pos = int(m_txs.size());

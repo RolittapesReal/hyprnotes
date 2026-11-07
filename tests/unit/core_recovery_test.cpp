@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdio>
 #include <malloc.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 using namespace hn::core;
 
@@ -74,6 +76,99 @@ private slots:
         QVERIFY(local.write("must not be offered") > 0);
         local.close();
         QVERIFY(s.unresolved().isEmpty());
+    }
+
+    void perPathLookupRejectsMetadataSymlink() {
+        QTemporaryDir d;
+        RecoveryStore s(d.path());
+        const QString root = "/lib";
+        const QString rel = "linked.md";
+        QString err;
+        QVERIFY(s.writePending(root, rel, "local", nullptr, 0, &err));
+        const QString key = QString::fromLatin1(contentHash((root + QChar(0) + rel).toUtf8()).toHex());
+        const QString entryDir = d.path() + "/unresolved/" + key;
+        const QString meta = entryDir + "/meta.json";
+        const QString saved = entryDir + "/saved-meta.json";
+        QVERIFY(QFile::rename(meta, saved));
+        const QByteArray savedPath = QFile::encodeName(saved);
+        const QByteArray metaPath = QFile::encodeName(meta);
+        QVERIFY(::symlink(savedPath.constData(), metaPath.constData()) == 0);
+        RecoveryEntry entry;
+        bool exists = false;
+        QVERIFY(!s.readUnresolved(root, rel, &entry, &exists, &err));
+        QVERIFY(exists);
+        QVERIFY(!err.isEmpty());
+    }
+
+    void perPathLookupRejectsFifoWithoutBlocking() {
+        QTemporaryDir d;
+        RecoveryStore s(d.path());
+        const QString root = "/lib";
+        const QString rel = "fifo.md";
+        QString err;
+        QVERIFY(s.writePending(root, rel, "local", nullptr, 0, &err));
+        const QString key = QString::fromLatin1(contentHash((root + QChar(0) + rel).toUtf8()).toHex());
+        const QString local = d.path() + "/unresolved/" + key + "/local";
+        QVERIFY(QFile::remove(local));
+        const QByteArray localPath = QFile::encodeName(local);
+        QVERIFY(::mkfifo(localPath.constData(), 0600) == 0);
+
+        const pid_t child = ::fork();
+        QVERIFY(child >= 0);
+        if (child == 0) {
+            ::alarm(2);
+            RecoveryEntry entry;
+            bool exists = false;
+            const bool read = s.readUnresolved(root, rel, &entry, &exists, nullptr);
+            _exit(!read && exists ? 0 : 1);
+        }
+        int status = 0;
+        QCOMPARE(::waitpid(child, &status, 0), child);
+        QVERIFY(WIFEXITED(status)); // timeout signal means a FIFO open blocked
+        QCOMPARE(WEXITSTATUS(status), 0);
+    }
+
+    void perPathLookupRejectsMetadataFifoWithoutBlocking() {
+        QTemporaryDir d;
+        RecoveryStore s(d.path());
+        const QString root = "/lib";
+        const QString rel = "metadata-fifo.md";
+        QString err;
+        QVERIFY(s.writePending(root, rel, "local", nullptr, 0, &err));
+        const QString key = QString::fromLatin1(contentHash((root + QChar(0) + rel).toUtf8()).toHex());
+        const QString meta = d.path() + "/unresolved/" + key + "/meta.json";
+        QVERIFY(QFile::remove(meta));
+        const QByteArray metaPath = QFile::encodeName(meta);
+        QVERIFY(::mkfifo(metaPath.constData(), 0600) == 0);
+
+        const pid_t child = ::fork();
+        QVERIFY(child >= 0);
+        if (child == 0) {
+            ::alarm(2);
+            RecoveryEntry entry;
+            bool exists = false;
+            const bool read = s.readUnresolved(root, rel, &entry, &exists, nullptr);
+            _exit(!read && exists ? 0 : 1);
+        }
+        int status = 0;
+        QCOMPARE(::waitpid(child, &status, 0), child);
+        QVERIFY(WIFEXITED(status)); // timeout signal means metadata open blocked
+        QCOMPARE(WEXITSTATUS(status), 0);
+    }
+
+    void perPathLookupAcceptsOneMiBLocalAndDiskPayloads() {
+        QTemporaryDir d;
+        RecoveryStore s(d.path());
+        const QByteArray local(1 << 20, 'l');
+        const QByteArray disk(1 << 20, 'd');
+        QString err;
+        QVERIFY(s.writePending("/lib", "large.md", local, &disk, 7, &err));
+        RecoveryEntry entry;
+        bool exists = false;
+        QVERIFY2(s.readUnresolved("/lib", "large.md", &entry, &exists, &err), qPrintable(err));
+        QVERIFY(exists);
+        QCOMPARE(entry.local, local);
+        QCOMPARE(entry.previousDisk, disk);
     }
     void resolvedCapEvictsOldestOnly() {
         QTemporaryDir d;

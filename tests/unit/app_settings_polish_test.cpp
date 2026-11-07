@@ -17,6 +17,7 @@
 #include <QLineEdit>
 #include <QLayout>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSpinBox>
@@ -141,8 +142,16 @@ private slots:
         QTRY_VERIFY(!dialog.isVisible());
     }
 
+    void compactPageSelectorKeepsAllPagesReachableAcrossResizeAndReset_data() {
+        QTest::addColumn<bool>("animateCombo");
+        QTest::newRow("combo-animation-disabled") << false;
+        QTest::newRow("combo-animation-enabled") << true;
+    }
+
     void compactPageSelectorKeepsAllPagesReachableAcrossResizeAndReset() {
+        QFETCH(bool, animateCombo);
         PolishProfile profile;
+        IsolatedScreenGeometry screen;
         apptest::Lib lib;
         AppController controller(lib.opts());
         auto settings = controller.settings(); settings.fontSize = 32;
@@ -180,10 +189,20 @@ private slots:
         QTRY_COMPARE(dialog.tabs()->currentIndex(), 0);
         QTest::keyClick(selector, Qt::Key_Down);
         QTRY_COMPARE(dialog.tabs()->currentIndex(), 1);
+        const bool previousGeneralEffect = QApplication::isEffectEnabled(Qt::UI_General);
+        QApplication::setEffectEnabled(Qt::UI_General, true);
+        const bool previousComboEffect = QApplication::isEffectEnabled(Qt::UI_AnimateCombo);
+        const auto restoreEffects = qScopeGuard([=] {
+            QApplication::setEffectEnabled(Qt::UI_AnimateCombo, previousComboEffect);
+            QApplication::setEffectEnabled(Qt::UI_General, previousGeneralEffect);
+        });
+        QApplication::setEffectEnabled(Qt::UI_AnimateCombo, animateCombo);
         selector->showPopup();
         auto *popup = selector->view();
+        QTRY_VERIFY(popup->isVisible());
         const QRect pluginsItem = popup->visualRect(popup->model()->index(3, 0));
         QVERIFY(pluginsItem.isValid());
+        QTRY_VERIFY(popup->viewport()->rect().contains(pluginsItem));
         QTest::mouseClick(popup->viewport(), Qt::LeftButton, Qt::NoModifier, pluginsItem.center());
         QTRY_COMPARE(dialog.tabs()->currentIndex(), 3);
 
@@ -199,6 +218,7 @@ private slots:
         reset->click();
         QTRY_COMPARE(dialog.fontSpin()->value(), controller.theme().baseSize);
         dialog.resize(840, 720);
+        QTRY_COMPARE(dialog.width(), 840);
         QTRY_VERIFY(!selector->isVisible());
         QTRY_VERIFY(dialog.tabs()->tabBar()->isVisible());
         QCOMPARE(dialog.tabs()->currentIndex(), 3);

@@ -1,6 +1,6 @@
 # Hyprnotes: roadmap to 1.0
 
-Updated November 3, 2026. Scoped 0.4 functional acceptance completed November 1, including the final Wayland focus-cycle retest. Release preparation is underway. The source version is 0.4.0; an installation still running 0.3.0 does not gain those changes until updated. Milestones after 0.4 are plans, not shipped features.
+Updated November 7, 2026. Hyprnotes 0.5.0-1 is installed and verified locally. The app hash, 1,133 package files and private offscreen app/companion smoke passed. Real-profile upgrade preservation and Settings UI consent were not tested. Public release entries and signed assets remain pending; see [testing.md](testing.md) for scope and limits.
 
 ## What 1.0 should mean
 
@@ -16,9 +16,9 @@ Core-app reliability takes priority whenever it conflicts with MCP work. UI cons
 
 | Milestone | User-visible result | Enough to move on |
 | --- | --- | --- |
-| 0.3.0: core experience | Resolve the five bounded UI audit findings and verify the changed workflows. | Complete in the 0.3.0 source and local installation. Public release details are historical. |
-| 0.4: reliable notes and MCP reading | Improve save/reopen, recovery and external-change workflows; provide assistant search and read access. | Scoped functional acceptance is complete. The local package passed its checks, and app-backed MCP integration passed. Public publication has not occurred. |
-| 0.5: faster workflows and MCP editing | Capture, search and navigation improve; assistants can create, append to and update notes through the verified editing paths. | Common workflows are comfortable, stale writes are refused, retries do not duplicate notes, and save results are clear. |
+| 0.3.0: core experience | Resolve the five bounded UI audit findings and verify the changed workflows. | Complete in source and local installation. Git tag is pushed; GitHub release entry and signed assets remain pending. |
+| 0.4: reliable notes and MCP reading | Improve save/reopen, recovery and external-change workflows; provide assistant search and read access. | Scoped functional acceptance and app-backed MCP integration passed. Git tag is pushed; GitHub release entry and signed assets remain pending. |
+| 0.5.0: faster workflows and MCP editing | Improve capture, search and navigation; provide consent-gated assistant create, append and update operations. | Installed package and scoped functional acceptance are verified locally. Public release entries and signed assets remain pending. |
 | 0.9: beta | Someone else can install, connect and use the app without a walkthrough from us. | Feedback is triaged, release blockers are fixed, and remaining limitations are documented. |
 | 1.0: stable release | A supported, documented release with a repeatable upgrade path. | The release checklist below is met and the package is published through the documented release process. |
 
@@ -48,7 +48,7 @@ The audit left read-only error recovery, first-run setup, local plugin installat
 
 ## 0.4: reliable notes and MCP reading
 
-Scoped functional acceptance for this milestone completed on November 1, 2026. It covered editing and save/reopen, recovery preservation, changed Settings workflows, assistant grant and revocation, saved and draft reads, paginated search, and closed-file index updates. See [testing.md](testing.md) for the tested client versions and the limits of that acceptance. Release preparation is underway. The source version is 0.4.0, while an installed 0.3.0 app remains unchanged until updated.
+Scoped functional acceptance for this milestone completed on November 1, 2026. It covered editing and save/reopen, recovery preservation, changed Settings workflows, assistant grant and revocation, saved and draft reads, paginated search, and closed-file index updates. See [testing.md](testing.md) for the tested client versions and the limits of that acceptance. The 0.4.0 Git tag is pushed; its GitHub release entry and signed assets remain pending. The 0.5 implementation and scoped acceptance are complete; its local package is installed and verified.
 
 ### Editing and storage
 
@@ -101,9 +101,9 @@ Search includes current drafts, and reading an open note returns its editor buff
 
 Make quick capture, search results, filters, note switching and sticky-to-organizer transfers comfortable for daily use. Check keyboard routes and focus after each action, including empty results and failed operations. Address confusing labels and unnecessary steps identified during actual use.
 
-### Add trustworthy assistant edits
+### Assistant editing
 
-Add `create_note`, `append_note` and `update_note` after the read path is useful and the underlying editing/storage behavior is ready. Writing is a separate opt-in mode. Avoid a confirmation popup for every ordinary edit; the access mode and normal client approvals should make the policy understandable.
+The app-side facade for `create_note`, `append_note` and `update_note` is implemented. Writing uses a separate opt-in mode. There is no confirmation popup for every ordinary edit; the access mode and client approvals make the policy understandable.
 
 For existing notes, writes carry the revision returned by a read. If the user or another program changed the note, reject the stale write and let the assistant reread. The comparison and application must be one operation owned by the app, not a check followed by an unrelated filesystem write.
 
@@ -154,12 +154,12 @@ The starting board is:
 | State | Item | Evidence or next result |
 | --- | --- | --- |
 | Complete | 0.3.0 UI changes and scoped live acceptance | UI-01 through UI-05 are complete. Historical qualification limits remain documented. |
-| Installed locally | 0.3.0 release | Package checks and system installation were verified. The public tag and signed package are not published. |
+| Installed locally | 0.3.0 release | Package checks and system installation were verified. Its Git tag is pushed; GitHub release entry and signed assets remain pending. |
 | Complete | 0.4 scoped functional acceptance | Recovery, saved and draft reads, paginated search, revocation, closed-file indexing and changed Settings workflows passed their scoped checks. The final Wayland focus retest passed on November 1. |
-| In progress | 0.4 release preparation | The local 0.4.0-1 package passed 54 package checks. Focused validation passed 17 native executables, 181 QtTest entries and 14 Node tests (13 runtime checks and one app-backed MCP integration test). The package is not system-installed or published. |
-| Planned | Faster workflows, assistant edits and beta | Start after release preparation; these milestones have not been accepted or shipped. |
+| Verified locally | 0.4.0 release | Package and functional checks are recorded above. Its Git tag is pushed; GitHub release entry and signed assets remain pending. |
+| Verified locally | 0.5.0 package and assistant editing | Installed app and companion passed private offscreen smoke; host-side package integrity reports 1,133 files, 0 altered. Public release entries and signed assets remain pending. See [testing.md](testing.md) for coverage and limits. |
 
-The 0.4 package validation and app-backed MCP integration check are complete. Commit and push review remains before publication. Repeat checks when a release change could affect them; there is no reason to rerun cleared campaigns without a change. A reproducible data-loss or access-boundary failure blocks release.
+The 0.4 package validation and app-backed MCP integration check are complete, and the project owner verified an installed 0.4 build. Repeat checks when a release change could affect them; there is no reason to rerun cleared campaigns without a change. A reproducible data-loss or access-boundary failure blocks release.
 
 There is no credible 1.0 completion date yet. Estimate the remaining work after the 0.4 release and several sessions of ordinary use.
 

@@ -70,6 +70,7 @@ private:
     void updatePageNavigation();
     void refreshAssistantsAccess();
     QString readAccessErrorText(ReadError error) const;
+    QString writeAccessErrorText(ReadError error) const;
     QWidget *tabAppearance(), *tabNotes(), *tabBehavior(), *tabKeys(), *tabAssistants();
     AppController *m_c;
     QComboBox *m_scheme, *m_theme;
@@ -79,6 +80,7 @@ private:
     QLineEdit *m_folder;
     QLabel *m_note;
     QCheckBox *m_assistantsRead = nullptr;
+    QCheckBox *m_assistantsWrite = nullptr;
     QLabel *m_assistantsLibrary = nullptr;
     QLabel *m_assistantsStatus = nullptr;
     QPlainTextEdit *m_assistantsConfig = nullptr;

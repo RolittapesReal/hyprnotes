@@ -7,8 +7,11 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QApplication>
+#include <QFontMetricsF>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSpinBox>
+#include <QTextCursor>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QPushButton>
@@ -54,18 +57,37 @@ private slots:
         QCOMPARE(dialog.tabs()->tabText(SettingsDialog::kKeysTab), QStringLiteral("Keys"));
         QCOMPARE(dialog.tabs()->tabText(SettingsDialog::kAssistantsTab), QStringLiteral("Assistants"));
         QVERIFY(!dialog.assistantsReadBox()->isChecked());
+        auto *writeBox = dialog.findChild<QCheckBox *>(QStringLiteral("hnAssistantsWriteAccess"));
+        QVERIFY(writeBox);
+        QCOMPARE(writeBox->text(), QStringLiteral("Allow assistant editing"));
+        QVERIFY(!writeBox->isEnabled());
+        QVERIFY(!writeBox->isChecked());
         QVERIFY(dialog.findChild<QLabel *>(QStringLiteral("hnAssistantsLibrary"))->text().contains(QStringLiteral("notes")));
         QVERIFY(!controller.readAccessStatus().accessEnabled);
 
+        dialog.showTab(SettingsDialog::kAssistantsTab);
+        dialog.show();
+        QTRY_VERIFY(writeBox->isVisible());
+        dialog.activateWindow();
+        QTRY_VERIFY(dialog.isActiveWindow());
         dialog.assistantsReadBox()->setChecked(true);
         QVERIFY(controller.readAccessStatus().accessEnabled);
+        QVERIFY(writeBox->isEnabled());
+        writeBox->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(writeBox));
+        QTest::keyClick(writeBox, Qt::Key_Space);
+        QVERIFY(writeBox->isChecked());
+        QVERIFY(dialog.assistantsStatusLabel()->text().contains(QStringLiteral("editing"), Qt::CaseInsensitive));
+        QTest::keyClick(writeBox, Qt::Key_Space);
+        QVERIFY(!writeBox->isChecked());
         QVERIFY(dialog.assistantsReadBox()->isChecked());
         QVERIFY(dialog.assistantsStatusLabel()->text().contains(QStringLiteral("enabled"), Qt::CaseInsensitive));
         QCOMPARE(controller.setReadAccessEnabled(false), ReadError::None);
         QTRY_VERIFY(!dialog.assistantsReadBox()->isChecked());
+        QVERIFY(!writeBox->isEnabled());
+        QVERIFY(!writeBox->isChecked());
         QVERIFY(dialog.assistantsStatusLabel()->text().contains(QStringLiteral("disabled"), Qt::CaseInsensitive));
 
-        dialog.showTab(SettingsDialog::kAssistantsTab);
         auto *config = dialog.findChild<QPlainTextEdit *>(QStringLiteral("hnAssistantsConnectionConfig"));
         QVERIFY(config);
         QVERIFY(config->toPlainText().contains(QStringLiteral("hyprnotes-mcp")));
@@ -232,9 +254,62 @@ private slots:
         QVERIFY(instructions->width() > 0);
     }
 
+    void assistantsReadOnlyTextShowsThreeLinesAtEveryFontSizeAndWidth() {
+        Lib lib;
+        AppController controller(lib.opts());
+        SettingsDialog dialog(&controller);
+        dialog.resize(520, 460);
+        dialog.showTab(SettingsDialog::kAssistantsTab);
+        dialog.show();
+
+        auto *config = dialog.findChild<QPlainTextEdit *>(QStringLiteral("hnAssistantsConnectionConfig"));
+        auto *instructions = dialog.findChild<QPlainTextEdit *>(QStringLiteral("hnAssistantsInstructions"));
+        auto *page = qobject_cast<QScrollArea *>(dialog.tabs()->widget(SettingsDialog::kAssistantsTab));
+        QVERIFY(config && instructions && page);
+
+        const auto verifyReadable = [&] {
+            for (auto *editor : {config, instructions}) {
+                QVERIFY(editor->isReadOnly());
+                QVERIFY(editor->lineWrapMode() == QPlainTextEdit::WidgetWidth);
+                const qreal lineSpacing = QFontMetricsF(editor->font()).lineSpacing();
+                const qreal requiredHeight = editor->document()->documentMargin() * 2 + 3 * lineSpacing;
+                QVERIFY(lineSpacing > 0);
+                QTRY_VERIFY2(editor->viewport()->height() >= requiredHeight,
+                    qPrintable(QStringLiteral("%1 shows fewer than three complete lines at %2 px: viewport %3 px, required %4 px")
+                        .arg(editor->objectName()).arg(editor->font().pixelSize())
+                        .arg(editor->viewport()->height()).arg(requiredHeight)));
+            }
+        };
+
+        dialog.fontSpin()->setValue(14);
+        QTRY_VERIFY(config->font().pixelSize() == 14 && instructions->font().pixelSize() == 14);
+        verifyReadable();
+        dialog.fontSpin()->setValue(32);
+        QTRY_VERIFY(config->font().pixelSize() == 32 && instructions->font().pixelSize() == 32);
+        verifyReadable();
+
+        dialog.fontSpin()->setValue(14);
+        QTRY_VERIFY(config->font().pixelSize() == 14 && instructions->font().pixelSize() == 14);
+        dialog.resize(840, 720);
+        QTRY_VERIFY(!dialog.findChild<QComboBox *>(QStringLiteral("hnSettingsPageSelector"))->isVisible());
+        verifyReadable();
+        dialog.resize(520, 460);
+        QTRY_VERIFY(dialog.findChild<QComboBox *>(QStringLiteral("hnSettingsPageSelector"))->isVisible());
+        verifyReadable();
+
+        dialog.fontSpin()->setValue(32);
+        QTRY_VERIFY(config->font().pixelSize() == 32 && instructions->font().pixelSize() == 32);
+        verifyReadable();
+        dialog.fontSpin()->setValue(14);
+        QTRY_VERIFY(config->font().pixelSize() == 14 && instructions->font().pixelSize() == 14);
+        verifyReadable();
+    }
+
     void compactAssistantsControlsRemainScrollableKeyboardReachableAndCopyable() {
         Lib lib;
         AppController controller(lib.opts());
+        QCOMPARE(controller.setReadAccessEnabled(true), ReadError::None);
+        QCOMPARE(controller.setWriteAccessEnabled(true), ReadError::None);
         auto settings = controller.settings(); settings.fontSize = 32;
         auto prefs = controller.prefs(); prefs.fontSize = 32;
         controller.applySettings(settings, prefs);
@@ -275,6 +350,7 @@ private slots:
         }
         QVERIFY(forwardWrapped);
         QVERIFY(forward.contains(dialog.assistantsReadBox()));
+        QVERIFY(forward.contains(dialog.findChild<QCheckBox *>(QStringLiteral("hnAssistantsWriteAccess"))));
         QVERIFY(forward.contains(config));
         QVERIFY(forward.contains(instructions));
         QVERIFY(forward.contains(close));
@@ -295,6 +371,7 @@ private slots:
         }
         QVERIFY(backwardWrapped);
         QVERIFY(backward.contains(dialog.assistantsReadBox()));
+        QVERIFY(backward.contains(dialog.findChild<QCheckBox *>(QStringLiteral("hnAssistantsWriteAccess"))));
         QVERIFY(backward.contains(config));
         QVERIFY(backward.contains(instructions));
         QVERIFY(backward.contains(close));
@@ -313,6 +390,24 @@ private slots:
         QTRY_VERIFY(page->viewport()->rect().intersects(rectInParent(instructions, page->viewport())));
         page->verticalScrollBar()->setValue(instructions->mapTo(page->widget(), QPoint()).y());
         QTRY_VERIFY(page->viewport()->rect().contains(rectInParent(instructions, page->viewport())));
+        instructions->setFocus();
+        QTRY_VERIFY(instructions->hasFocus());
+        const QString originalInstructions = instructions->toPlainText();
+        auto *instructionsScroll = instructions->verticalScrollBar();
+        QTRY_VERIFY(instructionsScroll->maximum() > instructionsScroll->minimum());
+        instructionsScroll->setValue(instructionsScroll->maximum());
+        for (int step = 0; step <= instructionsScroll->maximum() &&
+             instructionsScroll->value() > instructionsScroll->minimum(); ++step)
+            QTest::keyClick(instructions, Qt::Key_PageUp);
+        QCOMPARE(instructionsScroll->value(), instructionsScroll->minimum());
+        for (int step = 0; step <= instructionsScroll->maximum() &&
+             instructionsScroll->value() < instructionsScroll->maximum(); ++step)
+            QTest::keyClick(instructions, Qt::Key_PageDown);
+        QCOMPARE(instructionsScroll->value(), instructionsScroll->maximum());
+        QCOMPARE(instructions->toPlainText(), originalInstructions);
+        instructions->selectAll();
+        QTest::keyClick(instructions, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(QApplication::clipboard()->text(), instructions->toPlainText());
         QVERIFY(dialog.rect().contains(rectInParent(close, &dialog)));
     }
 

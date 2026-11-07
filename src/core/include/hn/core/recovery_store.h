@@ -30,6 +30,8 @@ public:
     bool writeExternal(const QString &root, const QString &rel, const QByteArray &external, QString *err) const;
     void resolve(const QString &root, const QString &rel) const; // move to history + prune
     QList<RecoveryEntry> unresolved(const QString &root = {}) const;
+    bool readUnresolved(const QString &root, const QString &rel, RecoveryEntry *entry,
+                        bool *exists = nullptr, QString *err = nullptr) const;
     qint64 resolvedBytes() const;
     size_t historyEntries() const; // resolved entries tracked in memory (at most kMaxHistoryEntries)
     static constexpr size_t kMaxHistoryEntries = 4096; // oldest are evicted beyond this, like beyond the byte cap

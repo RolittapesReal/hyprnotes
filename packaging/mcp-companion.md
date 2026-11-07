@@ -1,6 +1,6 @@
 # MCP companion packaging interface
 
-This documents the companion package layout defined by the 0.4.0 source version. The public 0.4.0 tag and signed package have not been published.
+This describes the 0.4 companion package and the 0.5 interface. The installed 0.5.0-1 package passed host-side integrity verification and a private offscreen smoke listing all seven tools and exercising representative reads and writes. The smoke used persisted grant fixtures, not the Settings consent UI, and did not test real-profile upgrade preservation. Public release entries and signed assets remain pending; see [testing and validation](../docs/testing.md) for scope and limits.
 
 The package installs the companion under `/usr/lib/hyprnotes/mcp`:
 
@@ -17,4 +17,4 @@ The launcher requires Node.js 20 or newer, which the Arch package declares as a 
 
 For each tool call, the companion uses `HN_READ_DESCRIPTOR` when the client explicitly supplies it. Otherwise it finds the user’s descriptor under `XDG_RUNTIME_DIR`, using `WAYLAND_DISPLAY` (which must match `^[A-Za-z0-9_.-]{1,48}$`) and the current UID. The descriptor has mode 0600 and contains the protocol version, process ID, endpoint and an ephemeral capability. The companion accepts no endpoint or capability environment variables. It does not read notes from disk or start the app.
 
-The companion exposes three read-only MCP tools: `get_status`, `read_note` and `search_notes`. Native service frames are limited to 64 KiB per request and 8 MiB per response. The MCP SDK’s stdio receive limit is 16 MiB.
+The 0.4 companion exposes `get_status`, `read_note` and `search_notes`. Version 0.5 adds `create_note`, `append_note`, `update_note` and `get_operation_status`; their exact schemas and app semantics are documented in [assistant access](../docs/assistants.md). Native service frames are limited to 64 KiB per request and 8 MiB per response. The MCP SDK’s stdio receive limit is 16 MiB.

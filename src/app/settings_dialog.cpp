@@ -17,6 +17,7 @@
 #include <QFileInfo>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QFontMetricsF>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QKeySequenceEdit>
@@ -34,6 +35,7 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTimer>
+#include <QtMath>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QWindow>
@@ -271,6 +273,17 @@ void SettingsDialog::updatePageNavigation() {
         if (m_tabs->layout()) m_tabs->layout()->activate();
         if (layout()) layout()->activate();
     }
+    const auto fitText = [](QPlainTextEdit *editor, int defaultMaximum) {
+        if (!editor || editor->height() <= 0 || editor->viewport()->height() <= 0) return;
+        const int chrome = qMax(0, editor->height() - editor->viewport()->height());
+        const int textHeight = qCeil(editor->document()->documentMargin() * 2 +
+            QFontMetricsF(editor->font()).lineSpacing() * 3);
+        const int requiredHeight = chrome + textHeight;
+        editor->setMinimumHeight(requiredHeight);
+        editor->setMaximumHeight(qMax(defaultMaximum, requiredHeight));
+    };
+    fitText(m_assistantsConfig, 112);
+    fitText(m_assistantsInstructions, 88);
 }
 
 void SettingsDialog::fitAvailableScreen() {
@@ -512,7 +525,12 @@ QWidget *SettingsDialog::tabAssistants() {
     m_assistantsRead = new QCheckBox(tr("Allow read access"), w);
     m_assistantsRead->setObjectName(QStringLiteral("hnAssistantsReadAccess"));
     l->addWidget(m_assistantsRead);
-    l->addWidget(hint(tr("This saved permission is specific to the current notes library. Assistants can read note content and search results; they cannot change your notes."), w));
+    m_assistantsWrite = new QCheckBox(tr("Allow assistant editing"), w);
+    m_assistantsWrite->setObjectName(QStringLiteral("hnAssistantsWriteAccess"));
+    m_assistantsWrite->setAccessibleName(tr("Allow assistant editing"));
+    m_assistantsWrite->setEnabled(false);
+    l->addWidget(m_assistantsWrite);
+    l->addWidget(hint(tr("Read access and assistant editing are separate permissions. For append or update, read the note again to get a fresh writeRevision."), w));
     m_assistantsStatus = hint({}, w);
     m_assistantsStatus->setObjectName(QStringLiteral("hnAssistantsAccessStatus"));
     l->addWidget(m_assistantsStatus);
@@ -536,7 +554,7 @@ QWidget *SettingsDialog::tabAssistants() {
         "  }\n"
         "}"));
     l->addWidget(m_assistantsConfig);
-    l->addWidget(hint(tr("Ask the assistant to use get_status to check access, search_notes to find matching notes, or read_note to open a note by its relative path. Results are read-only."), w));
+    l->addWidget(hint(tr("Tools: get_status, search_notes, read_note, create_note, append_note, update_note, get_operation_status. Editing requires the separate permission above."), w));
     m_assistantsInstructions = new QPlainTextEdit(w);
     m_assistantsInstructions->setObjectName(QStringLiteral("hnAssistantsInstructions"));
     m_assistantsInstructions->setAccessibleName(tr("Assistant usage instructions"));
@@ -545,7 +563,7 @@ QWidget *SettingsDialog::tabAssistants() {
     m_assistantsInstructions->setTabChangesFocus(true);
     m_assistantsInstructions->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     m_assistantsInstructions->setMaximumHeight(88);
-    m_assistantsInstructions->setPlainText(tr("Use the Hyprnotes read-only tools get_status, search_notes, and read_note. Ask before opening note content. Never attempt to edit or delete notes."));
+    m_assistantsInstructions->setPlainText(tr("Use get_status for writeEpoch and a new operationId for each new write. Use read_note for a fresh writeRevision before append or update. After a timeout, call get_operation_status with the same key; if its epoch expired, reread or search and reconcile before starting a new intent."));
     l->addWidget(m_assistantsInstructions);
     l->addStretch(1);
     connect(m_assistantsRead, &QCheckBox::toggled, this, [this](bool enabled) {
@@ -558,21 +576,58 @@ QWidget *SettingsDialog::tabAssistants() {
         showNote({});
         refreshAssistantsAccess();
     });
+    connect(m_assistantsWrite, &QCheckBox::toggled, this, [this](bool enabled) {
+        const ReadError error = m_c->setWriteAccessEnabled(enabled);
+        if (error != ReadError::None) {
+            refreshAssistantsAccess();
+            showNote(writeAccessErrorText(error));
+            return;
+        }
+        showNote({});
+        refreshAssistantsAccess();
+    });
     return scrollPage(w);
 }
 
 void SettingsDialog::refreshAssistantsAccess() {
-    if (!m_assistantsRead || !m_assistantsStatus || !m_assistantsLibrary) return;
+    if (!m_assistantsRead || !m_assistantsWrite || !m_assistantsStatus || !m_assistantsLibrary) return;
     const ReadStatus status = m_c->readAccessStatus();
+    const WriteStatus writeStatus = m_c->writeAccessStatus();
     const QString libraryName = QFileInfo(m_c->notesRoot()).fileName();
     m_assistantsLibrary->setText(tr("Current library: %1").arg(libraryName.isEmpty() ? tr("Notes") : libraryName));
     {
         const QSignalBlocker blocker(m_assistantsRead);
         m_assistantsRead->setChecked(status.accessEnabled);
     }
-    m_assistantsStatus->setText(status.accessEnabled
-        ? tr("Read access is enabled for this library.")
-        : tr("Read access is disabled."));
+    {
+        const QSignalBlocker blocker(m_assistantsWrite);
+        m_assistantsWrite->setChecked(writeStatus.accessEnabled);
+    }
+    m_assistantsWrite->setEnabled(status.accessEnabled);
+    m_assistantsStatus->setText(!status.accessEnabled
+        ? tr("Read access is disabled. Assistant editing permission is unavailable.")
+        : writeStatus.accessEnabled
+            ? tr("Read access and assistant editing permission are enabled for this library.")
+            : tr("Read access is enabled. Assistant editing permission is disabled."));
+}
+
+QString SettingsDialog::writeAccessErrorText(ReadError error) const {
+    switch (error) {
+    case ReadError::None: return {};
+    case ReadError::Disabled: return tr("Could not enable assistant editing because read access is disabled.");
+    case ReadError::PersistenceFailure: return tr("Could not change assistant editing permission because it could not be saved.");
+    case ReadError::LibraryChanged: return tr("Could not enable assistant editing because the notes library changed.");
+    case ReadError::InvalidPath: return tr("Could not change assistant editing permission because the library path is invalid.");
+    case ReadError::Missing: return tr("Could not change assistant editing permission because the library is missing.");
+    case ReadError::NotMarkdown: return tr("Could not change assistant editing permission for this content.");
+    case ReadError::Unreadable: return tr("Could not enable assistant editing because the library is unreadable.");
+    case ReadError::TooLarge: return tr("Could not change assistant editing permission because the content exceeds the limit.");
+    case ReadError::ServiceUnavailable: return tr("Could not enable assistant editing because the local service could not start.");
+    case ReadError::Io: return tr("Could not change assistant editing permission because of a local I/O error.");
+    case ReadError::UnsupportedPlatform: return tr("Assistant editing permission is unavailable on this platform.");
+    case ReadError::InvalidUtf8: return tr("Could not change assistant editing permission because the content is not valid UTF-8.");
+    }
+    return tr("Could not change assistant editing permission.");
 }
 
 QString SettingsDialog::readAccessErrorText(ReadError error) const {

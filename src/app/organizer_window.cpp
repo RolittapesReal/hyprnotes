@@ -364,7 +364,11 @@ OrganizerWindow::OrganizerWindow(AppController *c) : QWidget(nullptr, Qt::Window
     });
     connect(m_newBtn, &QPushButton::clicked, this, [this] { m_c->newNote(m_folder, true); });
     connect(m_listEmpty, &ui::EmptyState::primaryClicked, this, [this] {
-        if (m_emptyClearsFilters) {
+        if (m_emptyRetriesSearch) {
+            for (auto *button : m_listEmpty->findChildren<QPushButton *>())
+                if (button->text() == tr("Retry")) button->setEnabled(false);
+            runSearchNow();
+        } else if (m_emptyClearsFilters) {
             m_search->clear();
             m_debounce.stop();
             setFilter({}, {});
@@ -723,8 +727,13 @@ void OrganizerWindow::onPage(const SearchPage &page0) {
         m_rebasePending = false;
         m_rebaseRequestId = 0;
     }
+    m_searchError = page.error;
+    m_emptyRetriesSearch = false;
+    m_emptyClearsFilters = false;
+    for (auto *button : m_listEmpty->findChildren<QPushButton *>())
+        if (button->text() == tr("Retry")) button->setEnabled(true);
     QList<IndexRow> rows = page.rows;
-    if (!append) rows = LibraryIndex::mergeDirty(rows, m_c->dirtyDocs(), m_search->text().trimmed());
+    if (!append && page.error.isEmpty()) rows = LibraryIndex::mergeDirty(rows, m_c->dirtyDocs(), m_search->text().trimmed());
     if (append) m_model->appendRows(rows, page.hasMore); else m_model->setRows(rows, page.hasMore);
     m_model->fetchFinished();
     const int n = m_model->rowCount();
@@ -776,11 +785,26 @@ void OrganizerWindow::syncSelection() {
 void OrganizerWindow::updateStacks() {
     const bool searching = !m_search->text().trimmed().isEmpty() || !m_folder.isEmpty() || !m_tag.isEmpty();
     if (m_model->rowCount() == 0 && m_lastId) {
-        m_emptyClearsFilters = searching;
-        if (searching) m_listEmpty->setContent(ui::Art::Search, tr("No matches"), tr("Try a different search or clear your filters."), tr("Clear filters"));
+        if (!m_searchError.isEmpty()) {
+            m_emptyRetriesSearch = true;
+            m_emptyClearsFilters = false;
+            const bool unavailable = m_searchError.startsWith(QLatin1String("SQLite")) || m_searchError.startsWith(QLatin1String("index unavailable"));
+            m_listEmpty->setContent(ui::Art::Search,
+                                    unavailable ? tr("Search unavailable") : tr("Search failed"),
+                                    unavailable ? tr("The search index is unavailable. Try again.") : tr("The search could not be completed. Try again."),
+                                    tr("Retry"));
+        } else if (searching) {
+            m_emptyRetriesSearch = false;
+            m_emptyClearsFilters = true;
+            m_listEmpty->setContent(ui::Art::Search, tr("No matches"), tr("Try a different search or clear your filters."), tr("Clear filters"));
+        }
         else m_listEmpty->setContent(ui::Art::Stack, tr("Nothing here yet"), tr("Notes are plain Markdown files in your folder. Start with one."), tr("New note"));
         m_listStack->setCurrentWidget(m_listEmpty);
-    } else m_listStack->setCurrentWidget(m_list);
+    } else {
+        m_emptyRetriesSearch = false;
+        m_emptyClearsFilters = false;
+        m_listStack->setCurrentWidget(m_list);
+    }
 
     if (m_session) m_editorStack->setCurrentWidget(m_pane);
     else if (!m_elsewhere.isEmpty() && m_c->stickyOf(m_elsewhere)) {

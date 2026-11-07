@@ -26,7 +26,6 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QInputDialog>
-#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QMessageBox>
@@ -40,7 +39,6 @@
 #include <QTimer>
 #include <QSet>
 #include <QTabWidget>
-#include <QtGui/qpa/qwindowsysteminterface.h>
 
 using namespace hn::app;
 
@@ -66,22 +64,6 @@ struct ModalProbe {
         });
         poll.start();
         watchdog.start(5000);
-    }
-};
-
-struct IsolatedScreenGeometry {
-    QScreen *screen = QGuiApplication::primaryScreen();
-    QRect geometry, available;
-    IsolatedScreenGeometry() {
-        if (!screen) qFatal("Offscreen QPA has no primary screen");
-        geometry = screen->geometry();
-        available = screen->availableGeometry();
-        QWindowSystemInterface::handleScreenGeometryChange(screen, QRect(0, 0, 1366, 768), QRect(0, 0, 1366, 768));
-        QCoreApplication::processEvents();
-    }
-    ~IsolatedScreenGeometry() {
-        QWindowSystemInterface::handleScreenGeometryChange(screen, geometry, available);
-        QCoreApplication::processEvents();
     }
 };
 

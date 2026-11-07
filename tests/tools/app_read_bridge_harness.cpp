@@ -117,6 +117,14 @@ int main(int argc, char **argv) {
                     reply["endpoint"] = controller.readServiceEndpoint();
                     reply["capability"] = controller.readServiceCapability();
                 }
+            } else if (name == QLatin1String("enable_writes") || name == QLatin1String("revoke_writes")) {
+                const bool enabled = name == QLatin1String("enable_writes");
+                reply["ok"] = controller.setWriteAccessEnabled(enabled) == hn::app::ReadError::None;
+                const auto status = controller.writeAccessStatus();
+                reply["writeEnabled"] = status.accessEnabled;
+                if (status.accessEnabled) reply["writeEpoch"] = status.epoch;
+            } else if (name == QLatin1String("undo_draft")) {
+                reply["ok"] = session->editor()->undo();
             } else if (name == QLatin1String("revoke_ui")) {
                 hn::app::SettingsDialog settings(&controller);
                 settings.showTab(hn::app::SettingsDialog::kAssistantsTab);

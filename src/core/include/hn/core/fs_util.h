@@ -27,6 +27,8 @@ enum class CasResult { Ok, Mismatch, Error };
 CasResult casWrite(const QString &absPath, const QByteArray &bytes, const QByteArray *expect, QByteArray *found, QString *err);
 // Test seam: called by casWrite after the temp file is durable, immediately before the rename.
 std::function<void(const QString &)> &beforeRenameHook();
+// Test seam for an external replacement immediately after an atomic exchange.
+std::function<void(const QString &)> &afterExchangeHook();
 // Remove temp files left by writers that no longer exist (killed saves) under root. Safe: only
 // ".<name>.hn-tmp.<pid>.<n>" files whose pid is dead are removed.
 void sweepStaleTemps(const QString &root);

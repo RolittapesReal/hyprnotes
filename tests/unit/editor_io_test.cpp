@@ -96,6 +96,270 @@ private slots:
         QVERIFY(out.startsWith(kBom));
         QVERIFY2(out.contains("\r\n") && !out.contains("\r\r") && !QByteArray(out).replace("\r\n", "").contains('\n'), out.toHex().constData());
     }
+    void undoableMarkdownReplacementPreservesExactBytes()
+    {
+        const QByteArray original = "hello\r\n";
+        Fx f(original);
+        QVERIFY(f.ed.mode() == Mode::Visual);
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(original + "tail"));
+        QCOMPARE(f.ed.toMarkdownBytes(), original + "tail"); // no synthesized final newline
+        QVERIFY(f.ed.undo());
+        QCOMPARE(f.ed.toMarkdownBytes(), original);
+        QCOMPARE(f.ed.mode(), Mode::Visual);
+        QVERIFY(f.ed.redo());
+        QCOMPARE(f.ed.toMarkdownBytes(), original + "tail");
+    }
+    void replacementKeepsUnsupportedMarkdownInSourceAndRestoresMode()
+    {
+        Fx f("hello\n");
+        const QByteArray replacement = kBom + "| a |\r\n|---|\r\n| b |";
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(replacement));
+        QCOMPARE(f.ed.mode(), Mode::Source);
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement);
+        QVERIFY(f.ed.undo());
+        QCOMPARE(f.ed.mode(), Mode::Visual);
+        QCOMPARE(f.ed.toMarkdownBytes(), QByteArray("hello\n"));
+        QVERIFY(f.ed.redo());
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement);
+    }
+    void replacementNoOpAndInvalidInputAreAtomic()
+    {
+        const QByteArray original = "hello\n";
+        Fx f(original);
+        const int rev = f.ed.revision();
+        const int count = f.ed.history().count();
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(original));
+        QCOMPARE(f.ed.revision(), rev);
+        QCOMPARE(f.ed.history().count(), count);
+        QString error;
+        QVERIFY(!f.ed.replaceMarkdownBytesUndoably(QByteArray("bad\xff", 4), &error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(f.ed.toMarkdownBytes(), original);
+        QCOMPARE(f.ed.revision(), rev);
+        QVERIFY(!f.ed.replaceMarkdownBytesUndoably(QByteArray(1024 * 1024 + 1, 'x'), &error));
+        QCOMPARE(f.ed.toMarkdownBytes(), original);
+        QCOMPARE(f.ed.revision(), rev);
+
+        Fx ro(QByteArray("bad\xff", 4));
+        const QByteArray invalidOriginal = ro.ed.toMarkdownBytes();
+        QVERIFY(!ro.ed.replaceMarkdownBytesUndoably("valid", &error));
+        QCOMPARE(ro.ed.toMarkdownBytes(), invalidOriginal);
+    }
+    void sourceReplacementIsExactAndManualEditInvalidatesCache()
+    {
+        const QByteArray initial = "| a |\n|---|\n| b |\n";
+        Fx f(initial);
+        QCOMPARE(f.ed.mode(), Mode::Source);
+        const QByteArray replacement = kBom + "| x |\r\n|---|\r\n| y |";
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(replacement));
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement);
+        QTextCursor c(f.ed.sourceEdit()->document());
+        c.movePosition(QTextCursor::End);
+        f.ed.sourceEdit()->setTextCursor(c);
+        f.text("!");
+        QCOMPARE(f.ed.toMarkdownBytes(), kBom + "| x |\r\n|---|\r\n| y |!");
+    }
+    void replacementPreservesEarlierFormattingHistory()
+    {
+        Fx f("one\ntwo\n");
+        f.ed.toggleList(ListKind::Bullet);
+        QVERIFY(f.ed.toMarkdownBytes().contains("- one"));
+        f.select(0, 3);
+        f.ed.toggleInline(InlineStyle::Bold);
+        const QByteArray beforeReplace = f.ed.toMarkdownBytes();
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably("replacement"));
+        QVERIFY(f.ed.undo());
+        QCOMPARE(f.ed.toMarkdownBytes(), beforeReplace);
+        QVERIFY(f.ed.undo());
+        QVERIFY(!f.ed.toMarkdownBytes().contains("**one**"));
+        QVERIFY(f.ed.toMarkdownBytes().contains("- one"));
+        QVERIFY(f.ed.redo());
+        QVERIFY(f.ed.toMarkdownBytes().contains("**one**"));
+        QVERIFY(f.ed.undo());
+        QVERIFY(f.ed.undo());
+        QVERIFY(!f.ed.toMarkdownBytes().contains("- one"));
+        QVERIFY(f.ed.redo());
+        QVERIFY(f.ed.redo());
+        QVERIFY(f.ed.toMarkdownBytes().contains("**one**"));
+    }
+    void replacementSignalsObserveCoherentBytes()
+    {
+        Fx f("hello\n");
+        const QByteArray replacement = "| a |\n|---|\n| b |";
+        QList<QByteArray> modeBytes, contentBytes;
+        connect(&f.ed, &NoteEditor::modeChanged, &f.ed, [&](Mode, const QString &) { modeBytes.append(f.ed.toMarkdownBytes()); });
+        connect(&f.ed, &NoteEditor::contentChanged, &f.ed, [&](int) { contentBytes.append(f.ed.toMarkdownBytes()); });
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(replacement));
+        QVERIFY(!modeBytes.isEmpty());
+        QCOMPARE(modeBytes.last(), replacement);
+        QCOMPARE(contentBytes.size(), 1);
+        QCOMPARE(contentBytes.last(), replacement);
+    }
+    void failedSpillLeavesReplacementAndExistingHistoryUntouched()
+    {
+        QByteArray original;
+        for (int i = 0; i < 18000; ++i) original += QByteArray(60, 'a') + '\n';
+        Fx f(original);
+        QCOMPARE(f.ed.mode(), Mode::Source);
+        f.ed.history().setSpillDir(QStringLiteral("/nonexistent/definitely/not/here"));
+        QTextCursor c(f.ed.sourceEdit()->document());
+        c.movePosition(QTextCursor::End);
+        f.ed.sourceEdit()->setTextCursor(c);
+        f.text("x");
+        QVERIFY(f.ed.undo());
+        QVERIFY(f.ed.canRedo());
+        const int rev = f.ed.revision();
+        const Mode mode = f.ed.mode();
+        const QByteArray target(1024 * 1024, 'b');
+        QString error;
+        QVERIFY(!f.ed.replaceMarkdownBytesUndoably(target, &error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(f.ed.toMarkdownBytes(), original);
+        QCOMPARE(f.ed.revision(), rev);
+        QCOMPARE(f.ed.mode(), mode);
+        QVERIFY(f.ed.canRedo());
+        QVERIFY(f.ed.redo());
+        QVERIFY(f.ed.toMarkdownBytes().endsWith("x"));
+    }
+    void oversizedReplacementSpillsAndRemainsUndoable()
+    {
+        QTemporaryDir dir;
+        QByteArray original;
+        for (int i = 0; i < 18000; ++i) original += QByteArray(60, 'a') + '\n';
+        Fx f(original);
+        f.ed.history().setSpillDir(dir.path());
+        const QByteArray replacement(1024 * 1024, 'b');
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(replacement));
+        QVERIFY(f.ed.history().spilledCount() >= 1);
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement);
+        QVERIFY(f.ed.undo());
+        QCOMPARE(f.ed.toMarkdownBytes(), original);
+        QVERIFY(f.ed.redo());
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement);
+    }
+    void replacementUndoKeepsOrderedListIdentityForEarlierFormatUndo()
+    {
+        Fx f("1. one\n2. two\n");
+        QCOMPARE(f.ed.mode(), Mode::Visual);
+        f.select(0, 3);
+        f.ed.toggleInline(InlineStyle::Bold);
+        QVERIFY(f.ed.toMarkdownBytes().contains("**one**"));
+        QVERIFY(!f.ed.toMarkdownBytes().contains("**two**"));
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably("replacement"));
+        QVERIFY(f.ed.undo());
+        QVERIFY(f.ed.undo());
+        auto checkList = [&] {
+            QTextBlock first = f.v->document()->findBlockByNumber(0);
+            QTextBlock second = f.v->document()->findBlockByNumber(1);
+            QVERIFY(first.textList());
+            QVERIFY(second.textList());
+            QCOMPARE(first.textList(), second.textList());
+            QCOMPARE(second.textList()->itemNumber(second), 1);
+        };
+        checkList();
+        QVERIFY(sameSemantics(f.md(), QStringLiteral("1. one\n2. two\n")));
+        QVERIFY(f.ed.redo());
+        QVERIFY(f.ed.toMarkdownBytes().contains("**one**"));
+        checkList();
+        QVERIFY(f.ed.undo());
+        QVERIFY(!f.ed.toMarkdownBytes().contains("**one**"));
+        checkList();
+    }
+    void repeatedReplacementKeepsOrderedListIdentityForEarlierFormatUndo()
+    {
+        Fx f("1. one\n2. two\n");
+        f.select(0, 3);
+        f.ed.toggleInline(InlineStyle::Bold);
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably("replacement one"));
+        QVERIFY(f.ed.undo());
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably("replacement two"));
+        QVERIFY(f.ed.undo());
+        QVERIFY(f.ed.undo());
+
+        const QTextBlock first = f.v->document()->findBlockByNumber(0);
+        const QTextBlock second = f.v->document()->findBlockByNumber(1);
+        QVERIFY(first.textList());
+        QVERIFY(second.textList());
+        QCOMPARE(first.textList(), second.textList());
+        QCOMPARE(second.textList()->itemNumber(second), 1);
+    }
+    void sourceFallbackPreservesCursorSelectionAgainstNewDocument()
+    {
+        Fx f("hello world\n");
+        f.select(2, 7);
+        const QByteArray unsupported = "| alpha |\n|---|\n| beta |";
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(unsupported));
+        QCOMPARE(f.ed.mode(), Mode::Source);
+        const QTextCursor c = f.ed.sourceEdit()->textCursor();
+        QCOMPARE(c.selectionStart(), 2);
+        QCOMPARE(c.selectionEnd(), 7);
+        QCOMPARE(c.selectedText(), QStringLiteral("alpha"));
+        QVERIFY(f.ed.undo());
+        QCOMPARE(f.ed.mode(), Mode::Visual);
+        QCOMPARE(f.ed.visualEdit()->textCursor().selectionStart(), 2);
+        QCOMPARE(f.ed.visualEdit()->textCursor().selectionEnd(), 7);
+    }
+    void modeChangedObserverEditIsNotHiddenByReplacementCache()
+    {
+        Fx f("hello\n");
+        const QByteArray replacement = "| a |\n|---|\n| b |";
+        int inserts = 0;
+        connect(&f.ed, &NoteEditor::modeChanged, &f.ed, [&](Mode mode, const QString &) {
+            if (mode != Mode::Source || inserts) return;
+            ++inserts;
+            QTextCursor c(f.ed.sourceEdit()->document());
+            c.movePosition(QTextCursor::End);
+            f.ed.sourceEdit()->setTextCursor(c);
+            f.text("!");
+        });
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(replacement));
+        QCOMPARE(inserts, 1);
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement + "!");
+        QVERIFY(f.ed.undo()); // the observer's ordinary edit is the top history entry
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement);
+        QVERIFY(f.ed.undo());
+        QCOMPARE(f.ed.mode(), Mode::Visual);
+        QCOMPARE(f.ed.toMarkdownBytes(), QByteArray("hello\n"));
+        QVERIFY(f.ed.redo());
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement);
+        QVERIFY(f.ed.redo());
+        QCOMPARE(f.ed.toMarkdownBytes(), replacement + "!");
+    }
+    void modeChangedObserverEditDuringUndoIsNotHiddenByCache()
+    {
+        Fx f("hello\n");
+        const QByteArray replacement = "| a |\n|---|\n| b |";
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably(replacement));
+        bool inserted = false;
+        connect(&f.ed, &NoteEditor::modeChanged, &f.ed, [&](Mode mode, const QString &) {
+            if (mode != Mode::Visual || inserted) return;
+            inserted = true;
+            QTextCursor c(f.ed.visualEdit()->document());
+            c.movePosition(QTextCursor::End);
+            f.ed.visualEdit()->setTextCursor(c);
+            f.text("!");
+        });
+        QVERIFY(f.ed.undo());
+        QVERIFY(inserted);
+        QVERIFY(f.ed.toMarkdownBytes().endsWith("!\n"));
+    }
+    void markSavedOverridesReplacementCacheAndKeepsDefaultExactBytes()
+    {
+        Fx f("hello\n");
+        QVERIFY(f.ed.replaceMarkdownBytesUndoably("replacement"));
+        f.ed.markSaved("transformed");
+        QVERIFY(!f.ed.isModified());
+        QCOMPARE(f.ed.toMarkdownBytes(), QByteArray("transformed"));
+        f.moveEnd();
+        f.text("!");
+        QCOMPARE(f.ed.toMarkdownBytes(), QByteArray("replacement!\n"));
+
+        Fx g("hello\n");
+        QVERIFY(g.ed.replaceMarkdownBytesUndoably("replacement"));
+        g.ed.markSaved();
+        QVERIFY(!g.ed.isModified());
+        QCOMPARE(g.ed.toMarkdownBytes(), QByteArray("replacement"));
+    }
     void invalidUtf8IsReadOnlyAndPreserved()
     {
         const QByteArray src = QByteArray("ab\xff\xfe cd\n");

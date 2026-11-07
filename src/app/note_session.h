@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace hn::app {
 
@@ -18,6 +19,13 @@ class NoteSession : public QObject {
     Q_OBJECT
 public:
     enum class State { Clean, Dirty, Saving, Failed, Conflict, Removed };
+    enum class SaveOutcome { Saved, Failed, Conflict, Superseded, Unknown };
+    struct SaveSubmission {
+        quint64 repositoryRevision = 0;
+        int editorRevision = 0;
+        QByteArray capturedSha256;
+        QByteArray submittedSha256;
+    };
     struct Timing { int idleMs = 750; int maxMs = 5000; };   // spec 6.2
 
     NoteSession(hn::core::NoteRepository *repo, QString rel, QObject *parent = nullptr);
@@ -47,8 +55,10 @@ public:
     Timing timing() const { return m_timing; }
 
     void flush();                   // save now if dirty
+    std::optional<SaveSubmission> flushWithRevision(std::function<void(const SaveSubmission &)> onSubmitted = {});
     void requestClose();            // flush; closeReady() when clean, closeRefused() when it cannot be
     void discard();                 // explicit user discard: drop local work and the recovery copy
+    bool enableSecureSaves(const hn::core::ConditionalSnapshot &expectedDisk, QString *error = nullptr);
 
     // resolve actions
     void retry();
@@ -71,10 +81,12 @@ signals:
     void copyCreated(const QString &rel);
     void removedWhileClean(const QString &rel);
     void contentEdited();
+    void saveFinished(quint64 revision, hn::app::NoteSession::SaveOutcome outcome);
 
 private:
     struct Job { int editorRev = 0; QByteArray bytes; };
-    void saveNow(bool force = false);
+    std::optional<SaveSubmission> saveNow(bool force = false,
+                                         std::function<void(const SaveSubmission &)> onSubmitted = {});
     void recompute();
     void onContent();
     void onSaved(const QString &rel, quint64 rev);
@@ -100,6 +112,7 @@ private:
     QString m_failMsg, m_lastDetail;
     QByteArray m_external;
     bool m_conflict = false, m_removed = false, m_forceDirty = false, m_closing = false, m_loading = false;
+    bool m_secureSaveEnabled = false;
 };
 
 } // namespace hn::app

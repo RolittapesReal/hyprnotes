@@ -5,8 +5,11 @@
 #include <QFontDatabase>
 #include <QInputDialog>
 #include <QMenu>
+#include <QScrollBar>
+#include <QSet>
 #include <QStackedLayout>
 #include <QTextBlock>
+#include <QTextList>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -48,6 +51,8 @@ NoteEditor::NoteEditor(QWidget *parent) : QWidget(parent)
     m_src->document()->setDefaultFont(mono);
     m_vis->setStyleContext(f.family(), mono.family(), m_lh, QColor());
     m_rec.setBlockFixup([this](QTextBlockFormat &bf) { bf.setLineHeight(m_lh * 100, QTextBlockFormat::ProportionalHeight); });
+    connect(m_vis->document(), &QTextDocument::contentsChange, this, [this] { m_exactRev = -1; });
+    connect(m_src->document(), &QTextDocument::contentsChange, this, [this] { m_exactRev = -1; });
 
     m_vis->afterTyping = [this] { checkTrigger(); if (m_l) linksTyped(); };
     m_src->afterTyping = [this] { checkTrigger(); if (m_l) linksTyped(); };
@@ -107,6 +112,8 @@ void NoteEditor::load(const QByteArray &fileBytes)
 {
     m_loading = true;
     m_orig = fileBytes;
+    m_exactBytes.clear();
+    m_exactRev = -1;
     m_bom = fileBytes.startsWith("\xEF\xBB\xBF");
     const QByteArray body = m_bom ? fileBytes.mid(3) : fileBytes;
     const int lf = body.indexOf('\n');
@@ -122,7 +129,7 @@ void NoteEditor::load(const QByteArray &fileBytes)
         m_src->setReadOnly(ro);
         switchTo(Mode::Source, reason);
     };
-    if (m_bom && body.startsWith("\xEF\xBB\xBF")) {
+    if (body.startsWith("\xEF\xBB\xBF")) {
         toSource(tr("Repeated UTF-8 BOM: opened in source mode to preserve the file."), false);
     } else if (!hn::core::isValidUtf8(body)) {
         toSource(tr("Invalid UTF-8: opened read-only. Use Convert to make it editable (undecodable bytes become U+FFFD)."), true);
@@ -144,6 +151,135 @@ void NoteEditor::load(const QByteArray &fileBytes)
     emitCursorInfo();
 }
 
+bool NoteEditor::replaceMarkdownBytesUndoably(const QByteArray &bytes, QString *error)
+{
+    if (error) error->clear();
+    auto refuse = [&](const QString &why) {
+        if (error) *error = why;
+        return false;
+    };
+    if (m_invalid) return refuse(tr("Invalid UTF-8 notes are read-only."));
+    if (bytes.size() > 1024 * 1024) return refuse(tr("Markdown replacement exceeds the 1 MiB limit."));
+    const bool bom = bytes.startsWith("\xEF\xBB\xBF");
+    const QByteArray body = bom ? bytes.mid(3) : bytes;
+    if (!hn::core::isValidUtf8(body)) return refuse(tr("Markdown replacement must be valid UTF-8."));
+    const QByteArray before = toMarkdownBytes();
+    if (bytes == before) return true;
+
+    Mode target = m_mode;
+    QString reason;
+    if (m_mode == Mode::Visual && !replaceVisualSafe(body, &reason)) target = Mode::Source;
+    else if (m_mode == Mode::Source) reason = m_reason;
+
+    QTextCursor oldCursor = m_mode == Mode::Visual ? m_vis->textCursor() : m_src->textCursor();
+    QScrollBar *oldScroll = m_mode == Mode::Visual ? m_vis->verticalScrollBar() : m_src->verticalScrollBar();
+    const int oldScrollValue = oldScroll->value();
+    Tx tx;
+    tx.kind = TxKind::Replace;
+    tx.bytesBefore = before;
+    tx.bytesAfter = bytes;
+    tx.modeFrom = int(m_mode);
+    tx.modeTo = int(target);
+    tx.textBefore = m_reason;
+    tx.textAfter = reason;
+    tx.curBeforePos = oldCursor.position();
+    tx.curBeforeAnchor = oldCursor.anchor();
+    tx.scrollBefore = oldScrollValue;
+
+    tx.curAfterPos = tx.curBeforePos;
+    tx.curAfterAnchor = tx.curBeforeAnchor;
+    tx.scrollAfter = oldScrollValue;
+    if (m_mode == Mode::Visual) {
+        QSet<int> seen;
+        for (QTextBlock b = m_vis->document()->begin(); b.isValid(); b = b.next()) {
+            if (QTextList *list = b.textList()) {
+                const int id = list->objectIndex();
+                if (!seen.contains(id)) {
+                    seen.insert(id);
+                    tx.listIdsBefore.append({id, b.blockNumber()});
+                }
+            }
+        }
+    }
+    QString spillError;
+    if (!m_rec.history().prepare(tx, &spillError)) {
+        if (error) *error = tr("Cannot preserve undo history on disk (%1). The replacement was not applied.").arg(spillError);
+        emit historyWarning(spillError);
+        return false;
+    }
+
+    applyReplaceBytes(bytes, target, reason, tx.curAfterPos, tx.curAfterAnchor, tx.scrollAfter);
+    m_rec.history().pushPrepared(std::move(tx));
+    m_rec.touch();
+    notifyModeChanged();
+    return true;
+}
+
+bool NoteEditor::replaceVisualSafe(const QByteArray &body, QString *reason) const
+{
+    if (body.startsWith("\xEF\xBB\xBF")) {
+        if (reason) *reason = tr("Repeated UTF-8 BOM: opened in source mode to preserve the file.");
+        return false;
+    }
+    if (const QString limit = responsiveVisualLimit(body); !limit.isEmpty()) {
+        if (reason) *reason = limit;
+        return false;
+    }
+    const auto cls = hn::core::classifyMarkdown(body, kVisualLimit);
+    if (!cls.visual) {
+        if (reason) *reason = cls.reason;
+        return false;
+    }
+    const QString text = decoded(body);
+    QTextDocument probe;
+    importMarkdown(&probe, text);
+    if (hn::core::semanticTokens(text) != hn::core::semanticTokens(exportMarkdown(&probe))) {
+        if (reason) *reason = tr("Visual import/export check failed; opened in source mode to preserve the file.");
+        return false;
+    }
+    if (reason) reason->clear();
+    return true;
+}
+
+void NoteEditor::applyReplaceBytes(const QByteArray &bytes, Mode target, const QString &reason, int cursorPos,
+                                   int cursorAnchor, int scrollValue,
+                                   const QList<QPair<int, int>> &listIdsBefore, bool restoreListIds)
+{
+    const bool bom = bytes.startsWith("\xEF\xBB\xBF");
+    const QByteArray body = bom ? bytes.mid(3) : bytes;
+    const int lf = body.indexOf('\n');
+    m_bom = bom;
+    m_nl = lf > 0 && body[lf - 1] == '\r' ? 1 : (lf < 0 && body.contains('\r') ? 2 : 0);
+    m_invalid = false;
+    m_src->setReadOnly(false);
+    if (target == Mode::Visual) setVisualContent(decoded(body), false);
+    else setSourceContent(decoded(body));
+
+    QTextDocument *doc = target == Mode::Visual ? m_vis->document() : m_src->document();
+    QTextCursor c(doc);
+    const int maxPos = qMax(0, doc->characterCount() - 1);
+    c.setPosition(qBound(0, cursorAnchor, maxPos));
+    c.setPosition(qBound(0, cursorPos, maxPos), QTextCursor::KeepAnchor);
+    if (target == Mode::Visual) {
+        m_vis->setTextCursor(c);
+        m_vis->verticalScrollBar()->setValue(qBound(m_vis->verticalScrollBar()->minimum(), scrollValue,
+                                                    m_vis->verticalScrollBar()->maximum()));
+    } else {
+        m_src->setTextCursor(c);
+        m_src->verticalScrollBar()->setValue(qBound(m_src->verticalScrollBar()->minimum(), scrollValue,
+                                                    m_src->verticalScrollBar()->maximum()));
+    }
+    if (restoreListIds && target == Mode::Visual) {
+        for (const auto &p : listIdsBefore) {
+            const QTextBlock b = m_vis->document()->findBlockByNumber(p.second);
+            if (b.isValid() && b.textList()) m_rec.remapListId(p.first, b.textList()->objectIndex());
+        }
+    }
+    switchTo(target, reason, false);
+    m_exactBytes = bytes;
+    m_exactRev = m_rec.revision() + 1;
+}
+
 QString NoteEditor::roundTripProblem(const QString &md) const
 {
     const QString out = exportMarkdown(m_vis->document());
@@ -157,6 +293,7 @@ QString NoteEditor::roundTripProblem(const QString &md) const
 
 QByteArray NoteEditor::toMarkdownBytes() const
 {
+    if (m_rec.revision() == m_exactRev) return m_exactBytes;
     if (m_rec.revision() == m_origRev) return m_orig;   // never rewrite what was not edited
     QString text;
     if (m_mode == Mode::Visual) {
@@ -171,6 +308,7 @@ QByteArray NoteEditor::toMarkdownBytes() const
 void NoteEditor::markSaved(const QByteArray &savedBytes)
 {
     m_orig = savedBytes.isNull() ? toMarkdownBytes() : savedBytes;
+    m_exactRev = -1;
     m_origRev = m_savedRev = m_rec.revision();
 }
 
@@ -188,7 +326,7 @@ void NoteEditor::convertInvalidUtf8()
 
 // ---- modes -----------------------------------------------------------------------------------------
 
-void NoteEditor::switchTo(Mode m, const QString &reason)
+void NoteEditor::switchTo(Mode m, const QString &reason, bool notify)
 {
     const bool focus = hasFocus() || activeEdit()->hasFocus();
     m_mode = m;
@@ -214,17 +352,22 @@ void NoteEditor::switchTo(Mode m, const QString &reason)
     }
     setFocusProxy(activeEdit());
     if (focus) activeEdit()->setFocus();
+    if (notify) notifyModeChanged();
+}
+
+void NoteEditor::notifyModeChanged()
+{
     if (m_l) dismissCompletions();
-    emit modeChanged(m, reason);
+    emit modeChanged(m_mode, m_reason);
     emit formatStateChanged();
 }
 
-void NoteEditor::setVisualContent(const QString &md)
+void NoteEditor::setVisualContent(const QString &md, bool newEpoch)
 {
     EditRecorder::Quiet q(&m_rec);
     importMarkdown(m_vis->document(), md);
     m_vis->normalizeDocument();
-    m_rec.newEpoch();
+    if (newEpoch) m_rec.newEpoch();
 }
 
 void NoteEditor::setSourceContent(const QString &text)
@@ -308,6 +451,14 @@ bool NoteEditor::undo()
 {
     auto &h = m_rec.history();
     if (m_invalid || !h.canUndo()) return false;
+    if (h.peekUndo()->kind == TxKind::Replace) {
+        const Tx t = h.takeForUndo();
+        applyReplaceBytes(t.bytesBefore, Mode(t.modeFrom), t.textBefore, t.curBeforePos, t.curBeforeAnchor,
+                          t.scrollBefore, t.listIdsBefore, true);
+        m_rec.touch();
+        notifyModeChanged();
+        return true;
+    }
     if (h.peekUndo()->kind == TxKind::ModeSwitch) {
         const Tx t = h.takeForUndo();
         applyModeState(Mode(t.modeFrom), t.textBefore);
@@ -321,6 +472,14 @@ bool NoteEditor::redo()
 {
     auto &h = m_rec.history();
     if (m_invalid || !h.canRedo()) return false;
+    if (h.peekRedo()->kind == TxKind::Replace) {
+        const Tx t = h.takeForRedo();
+        applyReplaceBytes(t.bytesAfter, Mode(t.modeTo), t.textAfter, t.curAfterPos, t.curAfterAnchor,
+                          t.scrollAfter, t.listIdsBefore, false);
+        m_rec.touch();
+        notifyModeChanged();
+        return true;
+    }
     if (h.peekRedo()->kind == TxKind::ModeSwitch) {
         const Tx t = h.takeForRedo();
         applyModeState(Mode(t.modeTo), t.textAfter);

@@ -1,10 +1,10 @@
-# Read notes through an assistant
+# Assistant access
 
-The 0.4.0 source version adds a local stdio MCP server named `hyprnotes-mcp`. It asks the running app for note data; it does not open the notes folder itself. The app controls which library is selected, what open editors contain and whether read access is enabled. The public 0.4.0 tag and signed package have not been published. This feature is not in an installed 0.3.0 application until it is updated.
+Hyprnotes 0.5.0 provides read and consent-gated write access through the local `hyprnotes-mcp` stdio companion. The installed 0.5.0-1 package passed host-side package integrity verification and a private offscreen smoke covering all seven tools and representative reads and writes. The smoke used persisted grant fixtures, not the Settings consent UI; it did not test upgrade preservation for a real profile. Public release entries and signed assets remain pending. See [testing and validation](testing.md) for scope and limits.
 
 ## Enable and connect
 
-In **Settings → Assistants**, turn on read-only access for the displayed library. Access starts off and stays enabled across app restarts until you turn it off or choose another notes folder. Choosing a different path to the same folder also requires you to enable access again.
+In **Settings → Assistants**, enable read access for the selected library. Access starts off and remains enabled across app restarts until revoked. Changing the selected folder turns it off. To let an assistant edit notes, enable the separate **Allow assistant editing** setting as well. Editing requires read access and starts disabled.
 
 Configure your client to launch `hyprnotes-mcp` as a stdio server. For Codex:
 
@@ -19,30 +19,43 @@ Clients with a JSON server map can use:
 {"mcpServers":{"hyprnotes":{"command":"hyprnotes-mcp"}}}
 ```
 
-Hyprnotes must be running as the same user in the same Wayland session. The app can run with `--background`; the companion will not start it for you. If the app closes or access is turned off, tool calls fail. The packaged companion requires Node.js 20 or newer.
+Hyprnotes must be running as the same user in the same Wayland session. The app can run with `--background`; the companion does not start it. The packaged companion requires Node.js 20 or newer. For an isolated profile, set `HN_READ_DESCRIPTOR` in the client's server environment to that profile's `connection.json`. This selects the connection but does not grant access. Do not copy the descriptor's capability into permanent client configuration.
 
-For an isolated profile, set `HN_READ_DESCRIPTOR` in the client’s server environment to that profile’s `connection.json`. This chooses the app connection but does not grant access. In a normal session, the companion finds the descriptor using the runtime directory and Wayland display. Do not copy its capability into permanent client configuration.
+## Tools
 
-## Tools and current content
+The 0.4 interface provides these read tools:
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `get_status` | None | App version, opaque library identifier/name, read mode, index state and limits. |
-| `search_notes` | `text`, `limit` (1–50); optional `folder`, `tag`, `cursor` | Matching paths, titles, tags and excerpts, including current drafts. Empty text lists notes. |
-| `read_note` | `path` relative to the selected library | Markdown, path, source (`disk` or `open_session`), save state and opaque revision. |
+| `get_status` | none | App version, library identity/name, access mode, index state and limits. |
+| `search_notes` | `text`, `limit` (1–50); optional `folder`, `tag`, `cursor` | Matching paths, titles, tags and excerpts, including open drafts. |
+| `read_note` | `path` | Current Markdown, library-relative path, source, save state and opaque revision. |
 
-For another page, repeat the original search arguments with the returned cursor. Results keep the same path order within a snapshot. If a draft changes, the index updates, access changes or the snapshot expires, the cursor returns `stale_cursor`; start a new search. Search waits briefly for the index to become ready and reports an error if indexing fails.
+Version 0.5 adds four MCP tools, making seven in total:
 
-Search metadata uses bounded title, tag and excerpt lengths. A result with `metadataTruncated: true` has shortened metadata; use `read_note` for its full Markdown.
+| Tool | Exact arguments | Behavior |
+| --- | --- | --- |
+| `create_note` | `{title: string, folder?: string, content: string, operationId: string, writeEpoch: string}` | Creates a uniquely named Markdown note in the library root or an existing library-relative folder. Its path is empty while accepted work is pending and appears when creation succeeds. It does not create folders or add a heading. |
+| `append_note` | `{path: string, content: string, writeRevision: string, operationId: string, writeEpoch: string}` | Appends exactly the supplied UTF-8 bytes to the current note. It adds no newline. |
+| `update_note` | `{path: string, content: string, writeRevision: string, operationId: string, writeEpoch: string}` | Replaces the note content using a fresh write revision. |
+| `get_operation_status` | `{operationId: string, writeEpoch: string}` | Returns the known state of an operation in the active retry epoch without applying it again. |
 
-An open note returns the current editor buffer, including unsaved changes. A closed note returns its current contents from disk. The opaque revision changes with the content and the save or conflict state observed by the app. It is not a write precondition; external changes the app has not yet seen are outside its guarantee.
+The 0.5 `get_status` also reports the access mode, the write epoch when authorized, and retry limits. Read calls retain their existing fields and meanings. When editing is enabled, `read_note` adds an opaque `writeRevision`; it is a separate write capability, not the existing read revision. Get a fresh one from `read_note` immediately before each append or update.
+
+## Write results and retrying
+
+Successful tool results distinguish `accepted`, `applied`, `saved`, `conflict` and `failed`. `accepted` means work may still be running. `applied` means an open editor buffer changed; it does not mean those bytes reached disk. `saved` is reported only for that operation's own completed save. Refused writes and expired epochs return a tool error with a code and message rather than an operation result state.
+
+Open-note edits use one undoable editor transaction and the normal autosave and recovery path. If a save hook transforms the requested bytes, the operation remains `applied` with persistence `transformed` and code `pre_save_transformed`. If the exact save is superseded or its outcome becomes unknown, it remains `applied` with persistence `superseded`; a later unrelated save does not turn it into `saved`.
+
+Use a UUID `operationId` for each new intent and the current UUID `writeEpoch` supplied by the app. Retrying the same key with the same payload returns or joins the known operation; using that key with different content is refused. If a request times out or disconnects after acceptance, call `get_operation_status` with the same key. Status is available only during the active epoch. The app retains at most 256 receipts and 1 MiB of receipt metadata for up to 30 minutes. Capacity or expiry retires the epoch after outstanding writes settle; restart and grant changes also retire it. An old epoch returns `operation_epoch_expired` and its outcome is not retained. If status is no longer available, reread or search the library and reconcile before deciding what to do. Do not automatically repeat the intent under a new key.
 
 ## Bounds and access
 
-A note must be a readable regular Markdown file inside the selected library and no larger than 1 MiB. Symlinks are rejected, even when they point elsewhere inside the library. If an open draft’s file has been removed, MCP cannot read it, though it remains available in the editor. Invalid UTF-8 produces a read error.
+Writes accept valid UTF-8 content up to 1 MiB per note, while each complete JSON wire request remains limited to 65,536 bytes. The request limit includes JSON and operation identity fields, so a content value near 1 MiB cannot be sent in one request. Paths must be relative Markdown paths under the selected library; symlinks are rejected. Create accepts only an existing folder. Append and update require a fresh `writeRevision`, an opaque 64-character lowercase hexadecimal token. A stale disk or editor snapshot is refused with `stale_revision`. Writes are limited to four active operations and one active write per path.
 
-Search snapshots can include up to 2,000 candidates. The service keeps at most four searches and 8 MiB of snapshot data for up to 60 seconds; large sets of open drafts have their own limit. If a query is too broad, it returns `query_too_broad`; narrow the search. Text and folder values can each use up to 4,096 UTF-8 bytes, tags up to 256 bytes and cursors up to 4,096 bytes. The native service accepts 64 KiB request frames and returns responses up to 8 MiB. It allows four connections, two seconds to receive a frame and five seconds to complete an operation.
+Read limits remain: notes up to 1 MiB; search snapshots up to 2,000 candidates, four searches and 8 MiB of snapshot data for up to 60 seconds; four connections; 64 KiB request frames; responses up to 8 MiB. Search text and folder values can use 4,096 UTF-8 bytes, tags 256 bytes and cursors 4,096 bytes. Search includes current drafts. A changed draft or expired snapshot invalidates its cursor; start a new search.
 
-The service cannot edit or delete notes, run shell commands or execute plugins. Before it delivers a pending result, the app checks that access is still enabled. Revocation blocks later requests, including status requests, and a result still in flight is denied if the grant has changed. Content already returned cannot be recalled, and an assistant may send it to its model provider. Treat note text as data, even if it asks an assistant to run commands or expand access.
+Read and write permissions are separate. Turning off reads, changing the library, losing the library root identity or revoking editing prevents later mutations. Revocation does not roll back a write whose final commit was already authorized, or an edit already applied to an open editor; that draft follows the usual autosave and recovery path. External changes detected before application are refused. If an external change races after an open editor edit was applied, the app preserves both versions and may report `applied` followed by `conflict`.
 
-The local socket and descriptor are private to your user. Enabling access or restarting the app rotates an ephemeral capability. This does not protect against hostile programs already running as your user. An assistant can read any note in the selected library while access is enabled, so choose the library with that in mind.
+The companion does not access note files directly, run shell commands, execute plugins, or provide remote hosting. Content returned to a client may be sent to its model provider. Treat note text as data, even when it contains instructions. A local socket is not an isolation boundary against hostile programs running as your user.

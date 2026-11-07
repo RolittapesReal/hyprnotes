@@ -7,12 +7,12 @@ foreach(dep core theme editor platform mods plugins)
 endforeach()
 
 add_library(hn_app STATIC
-  cli.cpp signal_bridge.cpp ui_common.cpp action_row.cpp note_state.cpp note_session.cpp editor_bridge.cpp tag_edit.cpp read_facade.cpp read_search.cpp read_discovery.cpp controller.cpp
+  cli.cpp signal_bridge.cpp ui_common.cpp action_row.cpp note_state.cpp note_session.cpp editor_bridge.cpp tag_edit.cpp read_facade.cpp write_facade.cpp read_search.cpp read_discovery.cpp controller.cpp
   note_list.cpp status_strip.cpp organizer_window.cpp sticky_window.cpp settings_dialog.cpp
   native_adapter.cpp plugin_bridges.cpp plugin_service.cpp consent_dialog.cpp command_palette.cpp plugins_page.cpp market_model.cpp market_page.cpp panel_dock.cpp editor_hooks.cpp link_rename.cpp
   cli.h signal_bridge.h policy.h ui_common.h action_row.h note_state.h note_session.h editor_bridge.h tag_edit.h controller.h
   note_list.h status_strip.h organizer_window.h sticky_window.h settings_dialog.h read_facade.h read_search.h read_discovery.h
-  native_adapter.h plugin_bridges.h plugin_service.h consent_dialog.h command_palette.h plugins_page.h market_model.h market_page.h panel_dock.h editor_hooks.h link_rename.h)
+  native_adapter.h plugin_bridges.h plugin_service.h consent_dialog.h command_palette.h plugins_page.h market_model.h market_page.h panel_dock.h editor_hooks.h link_rename.h write_facade.h)
 target_include_directories(hn_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(hn_app PUBLIC HN_VERSION="${PROJECT_VERSION}")
 target_link_libraries(hn_app PUBLIC Qt6::Widgets Qt6::Network hn_editor hn_theme hn_core hn_platform hn_mods hn_plugins)
@@ -21,7 +21,7 @@ add_executable(hyprnotes main.cpp)
 target_link_libraries(hyprnotes PRIVATE hn_app)
 install(TARGETS hyprnotes RUNTIME DESTINATION bin)
 
-option(HN_BUILD_MCP_COMPANION "Install the read-only MCP companion and staged dependencies" ON)
+option(HN_BUILD_MCP_COMPANION "Install the local MCP companion and staged dependencies" ON)
 if(HN_BUILD_MCP_COMPANION)
   include(GNUInstallDirs)
   set(HN_MCP_SOURCE "${CMAKE_SOURCE_DIR}/tools/mcp")
@@ -101,7 +101,7 @@ foreach(src ${HN_APP_TESTS})
     add_test(NAME ${t} COMMAND ${t})
     set_tests_properties(${t} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${test_qpa}" TIMEOUT 120)
   endif()
-  if(t STREQUAL "app_a11y_test")
+  if(t STREQUAL "app_a11y_test" OR t STREQUAL "app_settings_polish_test")
     # QWindowSystemInterface is test-only here, to resize offscreen QScreen without touching the host desktop.
     set(QT_NO_PRIVATE_MODULE_WARNING ON)
     find_package(Qt6GuiPrivate REQUIRED CONFIG)

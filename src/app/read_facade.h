@@ -34,6 +34,7 @@ struct ReadSnapshot {
     Source source = Source::Disk;
     SaveState state = SaveState::NotOpen;
     QByteArray token; // opaque SHA-256 token; not a compare-and-swap credential
+    QByteArray writeRevision; // separate write capability; empty unless editing is enabled
 };
 
 struct ReadResult {

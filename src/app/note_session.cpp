@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QScrollBar>
 #include <QTextCursor>
+#include <QCryptographicHash>
 
 using namespace hn::core;
 using hn::editor::Mode;
@@ -26,7 +27,10 @@ NoteSession::NoteSession(NoteRepository *repo, QString rel, QObject *parent)
     connect(repo, &NoteRepository::fileRemoved, this, [this](const QString &r) { onRemoved(r); });
 }
 
-NoteSession::~NoteSession() = default;
+NoteSession::~NoteSession() {
+    if (m_secureSaveEnabled && m_state == State::Clean && !dirty() && m_jobs.isEmpty())
+        m_repo->releaseSecureSaves(m_rel);
+}
 
 QString NoteSession::folder() const {
     const int i = m_rel.lastIndexOf('/');
@@ -58,6 +62,7 @@ void NoteSession::loadDraft(const QByteArray &local) {
     m_loading = false;
     updateMeta(local);
     m_forceDirty = true;
+    m_repo->claimLiveRecoveryDraft(m_rel, local, m_baseRev);
     m_idle.start(m_timing.idleMs);
     recompute();
 }
@@ -113,23 +118,46 @@ void NoteSession::onContent() {
     emit contentEdited();
 }
 
-void NoteSession::saveNow(bool force) {
-    if (!dirty()) { recompute(); return; }
+std::optional<NoteSession::SaveSubmission> NoteSession::saveNow(bool force,
+                                                               std::function<void(const SaveSubmission &)> onSubmitted) {
+    if (!dirty()) { recompute(); return std::nullopt; }
+    QPointer<NoteSession> self(this);
     Job j{m_editor->revision(), m_editor->toMarkdownBytes()};
+    const QByteArray capturedBytes = j.bytes;
+    const quint64 capturedBaseRevision = m_baseRev;
+    const State capturedState = m_state;
+    const qsizetype capturedJobCount = m_jobs.size();
+    const QByteArray capturedHash = QCryptographicHash::hash(j.bytes, QCryptographicHash::Sha256);
     if (m_preSave && !m_editor->isReadOnly() && !j.bytes.isNull()) {   // never blocks saving: a failing plugin leaves the bytes unchanged
         const QByteArray t = m_preSave(j.bytes);
         if (!t.isNull()) j.bytes = t;
     }
+    if (!self) return std::nullopt;
+    // A hook may reenter the session and explicitly reload or discard the draft.
+    // Never bind the captured bytes to the newer baseline selected by that action.
+    if (m_editor->revision() != j.editorRev || m_editor->toMarkdownBytes() != capturedBytes
+        || m_baseRev != capturedBaseRevision || m_state != capturedState || m_jobs.size() != capturedJobCount)
+        return std::nullopt;
     const quint64 rev = m_repo->save(m_rel, j.bytes, m_baseRev, force);
     m_jobs.insert(rev, j);
+    SaveSubmission submission{rev, j.editorRev, capturedHash,
+        QCryptographicHash::hash(j.bytes, QCryptographicHash::Sha256)};
+    if (onSubmitted) onSubmitted(submission);
     m_failMsg.clear();
     recompute();
+    return submission;
 }
 
 void NoteSession::flush() {
     stopTimers();
     if (m_conflict || m_removed) return;
     saveNow();
+}
+
+std::optional<NoteSession::SaveSubmission> NoteSession::flushWithRevision(std::function<void(const SaveSubmission &)> onSubmitted) {
+    stopTimers();
+    if (m_conflict || m_removed) return std::nullopt;
+    return saveNow(false, std::move(onSubmitted));
 }
 
 void NoteSession::requestClose() {
@@ -148,30 +176,50 @@ void NoteSession::onSaved(const QString &rel, quint64 rev) {
     const auto it = m_jobs.constFind(rev);
     if (it == m_jobs.constEnd()) return;   // superseded by a reload/resolve
     const Job job = *it;
+    QPointer<NoteSession> self(this);
+    QList<quint64> superseded;
+    for (auto it = m_jobs.cbegin(); it != m_jobs.cend(); ++it) if (it.key() < rev) superseded << it.key();
     dropJobsUpTo(rev);
     m_baseRev = rev;
     m_failMsg.clear();
     m_forceDirty = false;
     if (job.editorRev == m_editor->revision()) m_editor->markSaved(job.bytes);   // newer edits stay dirty
     updateMeta(job.bytes);
+    if (!self) return;
+    for (quint64 old : superseded) { emit saveFinished(old, SaveOutcome::Superseded); if (!self) return; }
+    emit saveFinished(rev, SaveOutcome::Saved);
+    if (!self) return;
     emit savedOk(m_rel);
+    if (!self) return;
     if (dirty() && m_jobs.isEmpty() && !m_idle.isActive()) m_idle.start(m_timing.idleMs);
     recompute();
 }
 
 void NoteSession::onFailed(const QString &rel, const QString &err, quint64 rev) {
     if (rel != m_rel || !m_jobs.contains(rev)) return;
+    QList<quint64> superseded;
+    for (auto it = m_jobs.cbegin(); it != m_jobs.cend(); ++it) if (it.key() < rev) superseded << it.key();
     dropJobsUpTo(rev);
     if (!m_removed) m_failMsg = err.isEmpty() ? tr("The file could not be written.") : err;
+    QPointer<NoteSession> self(this);
+    for (quint64 old : superseded) { emit saveFinished(old, SaveOutcome::Superseded); if (!self) return; }
+    emit saveFinished(rev, SaveOutcome::Failed);
+    if (!self) return;
     recompute();
 }
 
 void NoteSession::onConflict(const QString &rel, const QByteArray &external, quint64 rev) {
     if (rel != m_rel || !m_jobs.contains(rev)) return;
+    QList<quint64> superseded;
+    for (auto it = m_jobs.cbegin(); it != m_jobs.cend(); ++it) if (it.key() < rev) superseded << it.key();
     dropJobsUpTo(rev);
     m_conflict = true;
     m_external = external;
     stopTimers();
+    QPointer<NoteSession> self(this);
+    for (quint64 old : superseded) { emit saveFinished(old, SaveOutcome::Superseded); if (!self) return; }
+    emit saveFinished(rev, SaveOutcome::Conflict);
+    if (!self) return;
     recompute();
 }
 
@@ -196,11 +244,21 @@ void NoteSession::onRemoved(const QString &rel) {
 }
 
 // ---------------------------------------------------------------- resolve actions
+bool NoteSession::enableSecureSaves(const ConditionalSnapshot &expectedDisk, QString *error) {
+    if (m_baseRev == 0 || !m_jobs.isEmpty() || (m_state != State::Clean && m_state != State::Dirty)) {
+        if (error) *error = tr("The note has unsaved or unresolved work.");
+        return false;
+    }
+    const bool admitted = m_repo->enableSecureSaves(m_rel, m_baseRev, expectedDisk, error);
+    if (admitted) m_secureSaveEnabled = true;
+    return admitted;
+}
+
 void NoteSession::retry() { stopTimers(); saveNow(); }
 
 void NoteSession::reload() {
     const int cur = cursorPosition(), scroll = scrollValue();
-    const NoteSnapshot s = m_repo->read(m_rel);
+    const NoteSnapshot s = m_secureSaveEnabled ? m_repo->readForSecureReload(m_rel) : m_repo->read(m_rel);
     if (!s.ok) { m_failMsg = tr("Cannot read the file: %1").arg(s.error); recompute(); return; }
     m_loading = true;
     m_editor->load(s.bytes);
@@ -209,7 +267,10 @@ void NoteSession::reload() {
     m_baseRev = s.revision;
     m_conflict = m_removed = m_forceDirty = false;
     m_failMsg.clear();
+    const auto pending = m_jobs.keys();
     m_jobs.clear();
+    QPointer<NoteSession> self(this);
+    for (quint64 rev : pending) { emit saveFinished(rev, SaveOutcome::Unknown); if (!self) return; }
     stopTimers();
     m_external.clear();
     m_repo->resolveRecovery(m_rel);   // the user chose the disk version
@@ -220,7 +281,10 @@ void NoteSession::reload() {
 bool NoteSession::saveLocalCopy(QString *copyRel) {
     const QByteArray local = m_editor->toMarkdownBytes();
     QString err;
-    const QString rel = m_repo->create(folder(), QFileInfo(m_rel).completeBaseName() + QStringLiteral(" (local copy)"), local, &err);
+    const QString title = QFileInfo(m_rel).completeBaseName() + QStringLiteral(" (local copy)");
+    const QString rel = m_secureSaveEnabled
+        ? m_repo->createSecureCopy(folder(), title, local, &err)
+        : m_repo->create(folder(), title, local, &err);
     if (rel.isEmpty()) { m_failMsg = tr("Could not save a copy: %1").arg(err); recompute(); return false; }
     if (copyRel) *copyRel = rel;
     emit copyCreated(rel);
@@ -242,7 +306,10 @@ void NoteSession::recreate() {
 
 void NoteSession::discard() {
     stopTimers();
+    const auto pending = m_jobs.keys();
     m_jobs.clear();
+    QPointer<NoteSession> self(this);
+    for (quint64 rev : pending) { emit saveFinished(rev, SaveOutcome::Unknown); if (!self) return; }
     m_conflict = m_removed = m_forceDirty = false;
     m_failMsg.clear();
     m_repo->resolveRecovery(m_rel);

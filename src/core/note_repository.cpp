@@ -4,9 +4,14 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QCryptographicHash>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPointer>
 #include <QRegularExpression>
 #include <algorithm>
+#include <cerrno>
+#include <sys/stat.h>
 
 namespace hn::core {
 
@@ -14,6 +19,7 @@ NoteRepository::NoteRepository(QString root, QString recoveryDir, QObject *paren
     : QObject(parent), m_root(QDir::cleanPath(QFileInfo(root).absoluteFilePath())),
       m_recovery(recoveryDir.isEmpty() ? paths::stateDir() + "/recovery" : recoveryDir),
       m_worker(worker ? worker : &Worker::shared()) {
+    captureSecureRoot(m_root, &m_secureRoot, nullptr);
     m_timer.setSingleShot(true);
     m_timer.setInterval(40);
     connect(&m_timer, &QTimer::timeout, this, &NoteRepository::onFsEvent);
@@ -39,6 +45,20 @@ void NoteRepository::kick() {
 
 NoteRepository::~NoteRepository() { m_worker->waitIdle(); }
 
+bool NoteRepository::ensureSecureRoot(QString *error) const {
+    if (m_secureRoot.valid) return true;
+    SecureRootIdentity candidate;
+    if (!captureSecureRoot(m_root, &candidate, error)) return false;
+    const QString repoCanonical = QFileInfo(m_root).canonicalFilePath();
+    if (repoCanonical.isEmpty() || QDir::cleanPath(repoCanonical) != QDir::cleanPath(candidate.canonicalPath)) {
+        if (error) *error = "library root does not match repository path";
+        return false;
+    }
+    // First successful capture pins the selected root for this repository lifetime.
+    m_secureRoot = candidate;
+    return true;
+}
+
 QString NoteRepository::absolutePath(const QString &rel) const {
     if (rel.isEmpty() || QDir::isAbsolutePath(rel)) return {};
     QString abs = QDir::cleanPath(m_root + "/" + rel);
@@ -61,15 +81,34 @@ QStringList NoteRepository::folders() const {
 }
 
 NoteSnapshot NoteRepository::read(const QString &rel) {
+    return readInternal(rel, false);
+}
+
+NoteSnapshot NoteRepository::readForSecureReload(const QString &rel) {
+    return readInternal(rel, true);
+}
+
+NoteSnapshot NoteRepository::readInternal(const QString &rel, bool refreshGuard) {
     NoteSnapshot s;
     s.relPath = rel;
     QString abs = absolutePath(rel);
     if (abs.isEmpty()) { s.error = "invalid path"; return s; }
-    if (!readAll(abs, &s.bytes, &s.error)) return s;
-    QFileInfo fi(abs);
+    if (auto guard = m_secureSaveGuards.find(rel); guard != m_secureSaveGuards.end()) {
+        ConditionalSnapshot disk;
+        if (!readConditionalSnapshot(rel, &disk, &s.error)) return s;
+        s.bytes = disk.bytes;
+        s.fileId = QString::fromUtf8(disk.fileId);
+        if (refreshGuard) {
+            guard->fileId = disk.fileId;
+            guard->sha256 = disk.sha256;
+        }
+    } else {
+        if (!readAll(abs, &s.bytes, &s.error)) return s;
+        QFileInfo fi(abs);
+        s.mtime = fi.lastModified();
+        s.fileId = fileIdOf(abs);
+    }
     s.ok = true;
-    s.mtime = fi.lastModified();
-    s.fileId = fileIdOf(abs);
     s.revision = ++m_nextRev;
     State &st = m_state[rel];
     st.hasBaseline = true;
@@ -83,13 +122,318 @@ NoteSnapshot NoteRepository::read(const QString &rel) {
 bool NoteRepository::isSaving(const QString &rel) const { return m_state.value(rel).inflight; }
 bool NoteRepository::hasPending(const QString &rel) const { return m_state.value(rel).pending.has_value(); }
 
+static bool hasUnresolvedRecovery(const RecoveryStore &store, const QString &root, const QString &rel,
+                                 bool *unavailable = nullptr) {
+    if (unavailable) *unavailable = false;
+    const QByteArray key = contentHash((root + QChar(0) + rel).toUtf8()).toHex();
+    const QByteArray path = QFile::encodeName(store.dir() + "/unresolved/" + QString::fromLatin1(key));
+    struct stat st{};
+    if (::lstat(path.constData(), &st) == 0) return true;
+    if (errno == ENOENT) return false;
+    if (unavailable) *unavailable = true;
+    return false;
+}
+
+static QByteArray recoveryFingerprint(const RecoveryEntry &entry) {
+    auto digest = [](const QByteArray &bytes) {
+        return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    };
+    const QJsonObject identity{{"root", entry.root}, {"rel", entry.relPath},
+        {"baseRevision", qint64(entry.baseRevision)}, {"hadDisk", entry.hadDisk},
+        {"conflict", entry.conflict}, {"externalAvailable", entry.externalAvailable},
+        {"time", entry.time.toString(Qt::ISODateWithMs)}, {"local", digest(entry.local)},
+        {"disk", digest(entry.previousDisk)}, {"external", digest(entry.external)}};
+    return QCryptographicHash::hash(QJsonDocument(identity).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+}
+
 quint64 NoteRepository::save(const QString &rel, const QByteArray &bytes, quint64 baseRev, bool force) {
     Job j{bytes, ++m_nextRev, baseRev, force};
     State &st = m_state[rel];
+    const quint64 conditionalRevision = st.conditionalInflight ? st.running.rev : st.lastConditionalRevision;
+    if (!force && conditionalRevision && baseRev < conditionalRevision) j.staleAcrossConditional = true;
+    if (st.conditionalInflight) {
+        j.admissionCaptured = true;
+        j.admissionHasBaseline = st.hasBaseline;
+        j.admissionHash = st.baseHash;
+    }
     st.failed.reset();
-    if (st.inflight) st.pending = j; // replaces any older pending snapshot
+    if (st.inflight || st.pending) st.pending = j; // newest local snapshot replaces older pending work
     else start(rel, st, j);
     return j.rev;
+}
+
+bool NoteRepository::readConditionalSnapshot(const QString &rel, ConditionalSnapshot *snapshot, QString *error) const {
+    if (!snapshot) { if (error) *error = "invalid snapshot output"; return false; }
+    if (!ensureSecureRoot(error)) return false;
+    SecureFileSnapshot secure;
+    if (!readSecureSnapshot(m_secureRoot, rel, &secure, error)) return false;
+    snapshot->bytes = std::move(secure.bytes);
+    snapshot->fileId = std::move(secure.fileId);
+    snapshot->sha256 = std::move(secure.sha256);
+    return true;
+}
+
+bool NoteRepository::enableSecureSaves(const QString &rel, quint64 expectedBaseRevision,
+                                      const ConditionalSnapshot &expectedDisk, QString *error) {
+    auto refuse = [error](const QString &why) { if (error) *error = why; return false; };
+    if (absolutePath(rel).isEmpty() || !ensureSecureRoot(error)) return refuse(error && !error->isEmpty() ? *error : "library root or note path is unsafe");
+    const bool alreadyGuarded = m_secureSaveGuards.contains(rel);
+    const State &st = m_state.value(rel);
+    if (!st.hasBaseline || st.baseRev != expectedBaseRevision
+        || st.inflight || st.pending || st.failed || st.conditionalInflight || st.conflict || st.removed)
+        return refuse("note baseline is stale or repository work is unresolved");
+    if (QCryptographicHash::hash(expectedDisk.bytes, QCryptographicHash::Sha256) != expectedDisk.sha256
+        || expectedDisk.fileId.isEmpty())
+        return refuse("provided disk snapshot is incomplete");
+    if (st.baseHash != contentHash(expectedDisk.bytes)) return refuse("repository baseline does not match the disk snapshot");
+    ConditionalSnapshot actual;
+    QString readError;
+    if (!readConditionalSnapshot(rel, &actual, &readError)) return refuse("cannot securely validate note: " + readError);
+    if (actual.fileId != expectedDisk.fileId || actual.sha256 != expectedDisk.sha256 || actual.bytes != expectedDisk.bytes)
+        return refuse("disk snapshot changed before secure save admission");
+    if (alreadyGuarded) {
+        const auto existing = m_secureSaveGuards.constFind(rel);
+        return existing->fileId == actual.fileId && existing->sha256 == actual.sha256
+            ? true : refuse("secure save guard is already bound to another disk snapshot");
+    }
+    if (m_secureSaveGuards.size() >= 256) return refuse("secure save guard capacity reached");
+    bool recoveryUnavailable = false;
+    if (hasUnresolvedRecovery(m_recovery, m_root, rel, &recoveryUnavailable)) {
+        RecoveryEntry entry;
+        bool entryExists = false;
+        QString recoveryError;
+        if (!m_recovery.readUnresolved(m_root, rel, &entry, &entryExists, &recoveryError) || !entryExists)
+            return refuse("cannot inspect unresolved recovery draft: " + recoveryError);
+        if (!m_watched.contains(rel) || !st.liveRecoveryOwned
+            || st.liveRecoveryBaseRev != expectedBaseRevision
+            || st.liveRecoveryFingerprint != recoveryFingerprint(entry)
+            || !entry.hadDisk || entry.previousDisk != expectedDisk.bytes
+            || entry.local == expectedDisk.bytes)
+            return refuse("an unresolved recovery draft already exists");
+    }
+    if (recoveryUnavailable) return refuse("cannot inspect recovery state");
+    m_secureSaveGuards.insert(rel, SecureSaveGuard{actual.fileId, actual.sha256});
+    if (error) error->clear();
+    return true;
+}
+
+bool NoteRepository::releaseSecureSaves(const QString &rel) {
+    if (!m_secureSaveGuards.contains(rel)) return true;
+    if (m_watched.contains(rel)) return false;
+    const State &st = m_state.value(rel);
+    if (st.inflight || st.pending || st.failed || st.conditionalInflight
+        || hasUnresolvedRecovery(m_recovery, m_root, rel)) return false;
+    m_secureSaveGuards.remove(rel);
+    return true;
+}
+
+void NoteRepository::claimLiveRecoveryDraft(const QString &rel, const QByteArray &adoptedLocal,
+                                           quint64 expectedBaseRevision) {
+    auto state = m_state.find(rel);
+    if (state == m_state.end()) return;
+    state->liveRecoveryOwned = false;
+    state->liveRecoveryBaseRev = 0;
+    state->liveRecoveryFingerprint.clear();
+    if (!m_watched.contains(rel) || !state->hasBaseline
+        || state->baseRev != expectedBaseRevision || state->inflight || state->pending
+        || state->failed || state->conditionalInflight) return;
+    ConditionalSnapshot disk;
+    QString error;
+    if (!readConditionalSnapshot(rel, &disk, &error) || contentHash(disk.bytes) != state->baseHash) return;
+    RecoveryEntry entry;
+    bool exists = false;
+    if (!m_recovery.readUnresolved(m_root, rel, &entry, &exists, &error) || !exists
+        || !entry.hadDisk || entry.local != adoptedLocal || entry.previousDisk != disk.bytes) return;
+    state->liveRecoveryOwned = true;
+    state->liveRecoveryBaseRev = expectedBaseRevision;
+    state->liveRecoveryFingerprint = recoveryFingerprint(entry);
+}
+
+static ConditionalWriteKind publicKind(SecureWriteKind kind) {
+    switch (kind) {
+    case SecureWriteKind::Saved: return ConditionalWriteKind::Saved;
+    case SecureWriteKind::Conflict: case SecureWriteKind::Exists: return ConditionalWriteKind::Conflict;
+    case SecureWriteKind::Missing: return ConditionalWriteKind::Missing;
+    case SecureWriteKind::InvalidPath: return ConditionalWriteKind::InvalidPath;
+    case SecureWriteKind::UnsafePath: return ConditionalWriteKind::UnsafePath;
+    case SecureWriteKind::Refused: return ConditionalWriteKind::Refused;
+    case SecureWriteKind::IoError: return ConditionalWriteKind::IoError;
+    }
+    return ConditionalWriteKind::IoError;
+}
+
+void NoteRepository::writeConditional(const ConditionalWrite &write, ConditionalReply reply) {
+    auto answer = [this, reply](ConditionalWriteResult result) {
+        QPointer<NoteRepository> self(this);
+        QMetaObject::invokeMethod(this, [self, reply, result = std::move(result)] { if (self && reply) reply(result); }, Qt::QueuedConnection);
+    };
+    if (write.relativePath.isEmpty() || !absolutePath(write.relativePath).size()) {
+        answer({ConditionalWriteKind::InvalidPath, {}, "invalid path", write.relativePath, 0}); return;
+    }
+    if (write.expectedFileId.isEmpty() != write.expectedSha256.isEmpty()) {
+        answer({ConditionalWriteKind::InvalidPath, {}, "incomplete expected snapshot", write.relativePath, 0}); return;
+    }
+    if (write.expectedFileId.isEmpty()) {
+        answer({ConditionalWriteKind::InvalidPath, {}, "conditional replacement requires an expected snapshot; use exclusive create for absent targets", write.relativePath, 0}); return;
+    }
+    if (write.bytes.size() > 1024 * 1024) {
+        answer({ConditionalWriteKind::IoError, {}, "content exceeds 1 MiB limit", write.relativePath, 0}); return;
+    }
+    if (m_secureSaveGuards.contains(write.relativePath)) {
+        answer({ConditionalWriteKind::Refused, {}, "note is owned by a guarded open session", write.relativePath, 0}); return;
+    }
+    State &state = m_state[write.relativePath];
+    if (state.inflight || state.pending) { answer({ConditionalWriteKind::Refused, {}, "repository save already in progress", write.relativePath, 0}); return; }
+    const quint64 revision = ++m_nextRev;
+    const Job job{write.bytes, revision, 0, false};
+    state.inflight = true;
+    state.conditionalInflight = true;
+    state.running = job;
+    struct Input { QString root, rel; SecureRootIdentity identity; Job job; ConditionalWrite request; RecoveryStore recovery; };
+    Input in{m_root, write.relativePath, m_secureRoot, job, write, m_recovery};
+    QPointer<NoteRepository> self(this);
+    m_worker->post(Worker::Save, [self, in, reply] {
+        ConditionalWriteResult result;
+        result.path = in.rel;
+        result.revision = in.job.rev;
+        QString error;
+        SecureFileSnapshot current;
+        bool recoveryUnavailable = false;
+        if (hasUnresolvedRecovery(in.recovery, in.root, in.rel, &recoveryUnavailable)) {
+            result.kind = ConditionalWriteKind::Refused;
+            result.detail = "unresolved recovery draft exists for this note";
+        } else if (recoveryUnavailable) {
+            result.kind = ConditionalWriteKind::IoError;
+            result.detail = "cannot inspect recovery state";
+        } else {
+        const bool exists = readSecureSnapshot(in.identity, in.rel, &current, &error);
+        if (!exists && error != "target missing") {
+            result.kind = error.contains("invalid") ? ConditionalWriteKind::InvalidPath : ConditionalWriteKind::UnsafePath;
+            result.detail = error;
+        } else if (!in.recovery.writePending(in.root, in.rel, in.request.bytes, exists ? &current.bytes : nullptr, 0, &error)) {
+            result.kind = ConditionalWriteKind::IoError; result.detail = "recovery copy failed: " + error;
+        } else {
+            const bool matches = exists && current.fileId == in.request.expectedFileId && current.sha256 == in.request.expectedSha256;
+            if (!matches) {
+                result.kind = exists ? ConditionalWriteKind::Conflict : ConditionalWriteKind::Missing;
+                result.detail = exists ? "target snapshot changed" : "target missing";
+                if (exists) {
+                    result.actualSha256 = current.sha256;
+                    result.actualBytes = current.bytes;
+                    if (!in.recovery.writeExternal(in.root, in.rel, current.bytes, &error)) {
+                        result.kind = ConditionalWriteKind::IoError; result.detail = "recovery copy failed: " + error;
+                    }
+                }
+            } else {
+                auto io = writeSecureConditional(in.identity, in.rel, in.request.bytes,
+                    in.request.expectedFileId, in.request.expectedSha256, in.request.permit);
+                result.kind = publicKind(io.kind);
+                result.detail = io.detail;
+                result.actualSha256 = io.actualSha256;
+                result.actualBytes = io.actualBytes;
+                if (io.kind == SecureWriteKind::Conflict) {
+                    if (!in.recovery.writeExternal(in.root, in.rel, io.actualBytes, &error)) {
+                        result.kind = ConditionalWriteKind::IoError; result.detail = "recovery copy failed: " + error;
+                    }
+                } else if (io.kind == SecureWriteKind::Saved) in.recovery.resolve(in.root, in.rel);
+            }
+        }
+        }
+        if (QPointer<NoteRepository> s = self; s) QMetaObject::invokeMethod(s.data(), [s, in, result, reply] {
+            if (!s) return;
+            State &st = s->m_state[in.rel];
+            st.inflight = false; st.conditionalInflight = false; st.running = Job{};
+            if (result.kind == ConditionalWriteKind::Saved) {
+                st.hasBaseline = true; st.baseHash = contentHash(in.request.bytes); st.baseRev = in.job.rev;
+                st.lastConditionalRevision = in.job.rev;
+                st.conflict = st.removed = false; st.notifiedHash.clear();
+                emit s->saved(in.rel, in.job.rev);
+            } else if (result.kind == ConditionalWriteKind::Conflict) {
+                st.conflict = true;
+                emit s->conflict(in.rel, result.actualBytes, in.request.bytes, in.job.rev);
+            } else emit s->saveFailed(in.rel, result.detail, in.job.rev);
+            if (!s) return;
+            auto after = s->m_state.find(in.rel);
+            if (after != s->m_state.end() && !after->inflight && after->pending) {
+                Job pending = *after->pending; after->pending.reset(); after->failed.reset(); s->start(in.rel, *after, pending);
+            } else if (after != s->m_state.end() && !after->inflight && !after->pending && after->recheck) { after->recheck = false; s->m_timer.start(); }
+            if (reply) reply(result);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void NoteRepository::createExclusive(const QString &existingFolder, const QString &title, const QByteArray &bytes,
+                                     ConditionalReply reply, std::shared_ptr<std::atomic_bool> permit) {
+    auto answer = [this, reply](ConditionalWriteResult result) {
+        QPointer<NoteRepository> self(this);
+        QMetaObject::invokeMethod(this, [self, reply, result = std::move(result)] { if (self && reply) reply(result); }, Qt::QueuedConnection);
+    };
+    if (bytes.size() > 1024 * 1024) { answer({ConditionalWriteKind::IoError, {}, "content exceeds 1 MiB limit", {}, 0}); return; }
+    QString base = title;
+    base.replace(QRegularExpression("[/\\\\\\x00-\\x1f]"), " ");
+    base = base.trimmed();
+    while (base.startsWith('.')) base.remove(0, 1);
+    base = base.trimmed();
+    if (base.isEmpty()) base = "Untitled";
+    base = base.left(120);
+    QString folder = existingFolder;
+    if (folder == ".") folder.clear();
+    if (!folder.isEmpty() && (absolutePath(folder).isEmpty() || folder.split('/').contains(".."))) {
+        answer({ConditionalWriteKind::InvalidPath, {}, "invalid folder", {}, 0}); return;
+    }
+    for (int i = 1; i < 10000; ++i) {
+        const QString name = i == 1 ? base + ".md" : base + " " + QString::number(i) + ".md";
+        const QString rel = folder.isEmpty() ? name : folder + '/' + name;
+        if (m_secureSaveGuards.contains(rel)) continue;
+        ConditionalSnapshot existing;
+        QString error;
+        if (readConditionalSnapshot(rel, &existing, &error)) continue;
+        if (error != "target missing") {
+            answer({ConditionalWriteKind::UnsafePath, {}, error, rel, 0}); return;
+        }
+        State &state = m_state[rel];
+        if (state.inflight || state.pending) { answer({ConditionalWriteKind::Refused, {}, "repository save already in progress", rel, 0}); return; }
+        const quint64 revision = ++m_nextRev;
+        const Job job{bytes, revision, 0, false};
+        state.inflight = true; state.conditionalInflight = true; state.running = job;
+        struct Input { QString root, rel; SecureRootIdentity identity; QByteArray bytes; Job job; RecoveryStore recovery; std::shared_ptr<std::atomic_bool> permit; };
+        Input in{m_root, rel, m_secureRoot, bytes, job, m_recovery, permit};
+        QPointer<NoteRepository> self(this);
+        m_worker->post(Worker::Save, [self, in, reply] {
+            ConditionalWriteResult result; result.path = in.rel; result.revision = in.job.rev;
+            QString error;
+            bool recoveryUnavailable = false;
+            if (hasUnresolvedRecovery(in.recovery, in.root, in.rel, &recoveryUnavailable)) {
+                result.kind = ConditionalWriteKind::Refused; result.detail = "unresolved recovery draft exists for this note";
+            } else if (recoveryUnavailable) {
+                result.kind = ConditionalWriteKind::IoError; result.detail = "cannot inspect recovery state";
+            } else if (!in.recovery.writePending(in.root, in.rel, in.bytes, nullptr, 0, &error)) {
+                result.kind = ConditionalWriteKind::IoError; result.detail = "recovery copy failed: " + error;
+            } else {
+                auto io = createSecureExclusive(in.identity, in.rel, in.bytes, in.permit);
+                result.kind = publicKind(io.kind); result.detail = io.detail;
+                if (io.kind == SecureWriteKind::Saved) in.recovery.resolve(in.root, in.rel);
+                else if (io.kind == SecureWriteKind::Exists) in.recovery.resolve(in.root, in.rel);
+            }
+            if (QPointer<NoteRepository> s = self; s) QMetaObject::invokeMethod(s.data(), [s, in, result, reply] {
+                if (!s) return;
+                State &st = s->m_state[in.rel]; st.inflight = false; st.conditionalInflight = false; st.running = Job{};
+                if (result.kind == ConditionalWriteKind::Saved) {
+                    st.hasBaseline = true; st.baseHash = contentHash(in.bytes); st.baseRev = in.job.rev;
+                    st.lastConditionalRevision = in.job.rev;
+                    st.conflict = st.removed = false; st.notifiedHash.clear(); emit s->saved(in.rel, in.job.rev);
+                } else emit s->saveFailed(in.rel, result.detail, in.job.rev);
+                if (!s) return;
+                auto after = s->m_state.find(in.rel);
+                if (after != s->m_state.end() && !after->inflight && after->pending) {
+                    Job pending = *after->pending; after->pending.reset(); after->failed.reset(); s->start(in.rel, *after, pending);
+                } else if (after != s->m_state.end() && !after->inflight && !after->pending && after->recheck) { after->recheck = false; s->m_timer.start(); }
+                if (reply) reply(result);
+            }, Qt::QueuedConnection);
+        });
+        return;
+    }
+    answer({ConditionalWriteKind::IoError, {}, "no free filename", {}, 0});
 }
 
 void NoteRepository::retry(const QString &rel) {
@@ -104,10 +448,76 @@ void NoteRepository::retry(const QString &rel) {
 void NoteRepository::start(const QString &rel, State &st, Job job) {
     st.inflight = true;
     st.running = job;
+    if (const auto guard = m_secureSaveGuards.constFind(rel); guard != m_secureSaveGuards.cend()) {
+        struct SecureInput { QString root, rel; SecureRootIdentity identity; SecureSaveGuard guard; Job job; RecoveryStore store; };
+        SecureInput in{m_root, rel, m_secureRoot, *guard, job, m_recovery};
+        QPointer<NoteRepository> self(this);
+        m_worker->post(Worker::Save, [self, in] {
+            Result r;
+            SecureFileSnapshot current;
+            QString error;
+            bool haveCurrent = readSecureSnapshot(in.identity, in.rel, &current, &error);
+            if (!haveCurrent && error != "target missing") {
+                if (!in.store.writePending(in.root, in.rel, in.job.bytes, nullptr, in.job.baseRev, &error))
+                    r.error = "recovery copy failed: " + error;
+                else r.error = "cannot securely inspect note: " + error;
+            } else if (!in.store.writePending(in.root, in.rel, in.job.bytes,
+                                               haveCurrent ? &current.bytes : nullptr,
+                                               in.job.baseRev, &error)) {
+                r.error = "recovery copy failed: " + error;
+            } else {
+                QByteArray expectedId = in.guard.fileId;
+                QByteArray expectedHash = in.guard.sha256;
+                if (in.job.force) {
+                    expectedId = haveCurrent ? current.fileId : QByteArray();
+                    expectedHash = haveCurrent ? current.sha256 : QByteArray();
+                }
+                if (!in.job.force && !haveCurrent) {
+                    r.kind = Result::Removed;
+                    r.error = "file was removed";
+                } else {
+                    const auto io = writeSecureConditional(in.identity, in.rel, in.job.bytes,
+                                                           expectedId, expectedHash);
+                    switch (io.kind) {
+                    case SecureWriteKind::Saved:
+                        r.kind = Result::Saved;
+                        r.newHash = contentHash(in.job.bytes);
+                        r.newSecureHash = io.committedSha256;
+                        r.newFileId = io.committedFileId;
+                        in.store.resolve(in.root, in.rel);
+                        break;
+                    case SecureWriteKind::Conflict:
+                    case SecureWriteKind::Exists:
+                        r.kind = Result::Conflict;
+                        r.external = io.actualBytes;
+                        r.error = io.detail;
+                        if (!in.store.writeExternal(in.root, in.rel, io.actualBytes, &error)) {
+                            r.kind = Result::Failed;
+                            r.error = "recovery copy failed: " + error;
+                        }
+                        break;
+                    case SecureWriteKind::Missing:
+                        r.kind = Result::Removed;
+                        r.error = io.detail;
+                        break;
+                    default:
+                        r.kind = Result::Failed;
+                        r.error = io.detail.isEmpty() ? "secure write failed" : io.detail;
+                        break;
+                    }
+                }
+            }
+            if (QPointer<NoteRepository> s = self; s)
+                QMetaObject::invokeMethod(s.data(), [s, in, r] { if (s) s->finish(in.rel, in.job, r); }, Qt::QueuedConnection);
+        });
+        return;
+    }
     QString abs = absolutePath(rel);
     // Everything the task needs is copied: the worker never touches this object.
     struct In { QString root, rel, abs; Job job; bool hasBase = false; QByteArray baseHash; RecoveryStore store; };
-    In in{m_root, rel, abs, job, st.hasBaseline, st.baseHash, m_recovery};
+    In in{m_root, rel, abs, job,
+          job.admissionCaptured ? job.admissionHasBaseline : st.hasBaseline,
+          job.admissionCaptured ? job.admissionHash : st.baseHash, m_recovery};
     QPointer<NoteRepository> self(this);
     m_worker->post(Worker::Save, [self, in] {
         Result r;
@@ -118,6 +528,13 @@ void NoteRepository::start(const QString &rel, State &st, Job job) {
         else if (exists && !readAll(in.abs, &disk, &err)) { r.error = "cannot read current file: " + err; }
         else if (!in.store.writePending(in.root, in.rel, in.job.bytes, exists ? &disk : nullptr, in.job.baseRev, &err)) {
             r.error = "recovery copy failed: " + err; // never write without a recovery copy
+        } else if (in.job.staleAcrossConditional && !exists) {
+            r.kind = Result::Removed;
+            r.error = "file was removed after a conditional write";
+        } else if (in.job.staleAcrossConditional && exists) {
+            r.kind = Result::Conflict;
+            r.external = disk;
+            if (!in.store.writeExternal(in.root, in.rel, disk, &err)) { r.kind = Result::Failed; r.error = "recovery copy failed: " + err; }
         } else if (!in.job.force && !exists && in.hasBase) {
             r.kind = Result::Removed;
             r.error = "file was removed";
@@ -156,8 +573,20 @@ void NoteRepository::finish(const QString &rel, const Job &job, const Result &r)
     st.running = Job{}; // release the saved bytes: only pending/failed jobs need to be kept
     switch (r.kind) {
     case Result::Saved:
+        if (auto guard = m_secureSaveGuards.find(rel); guard != m_secureSaveGuards.end()) {
+            if (r.newFileId.isEmpty() || r.newSecureHash.isEmpty()) {
+                st.failed = job;
+                emit saveFailed(rel, "secure commit did not return authenticated file identity", job.rev);
+                break;
+            }
+            guard->fileId = r.newFileId;
+            guard->sha256 = r.newSecureHash;
+        }
         st.hasBaseline = true; st.baseHash = r.newHash; st.baseRev = job.rev;
         st.conflict = st.removed = false; st.notifiedHash.clear();
+        st.liveRecoveryOwned = false;
+        st.liveRecoveryBaseRev = 0;
+        st.liveRecoveryFingerprint.clear();
         emit saved(rel, job.rev);
         break;
     case Result::Conflict:
@@ -198,6 +627,7 @@ QString NoteRepository::create(const QString &folder, const QString &title, cons
     for (int i = 1; i < 10000; ++i) {
         QString name = i == 1 ? base + ".md" : base + " " + QString::number(i) + ".md";
         QString rel = dirRel.isEmpty() ? name : dirRel + "/" + name;
+        if (m_secureSaveGuards.contains(rel)) continue;
         QFile f(dirAbs + "/" + name);
         if (QFileInfo::exists(f.fileName())) continue;
         if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
@@ -216,14 +646,78 @@ QString NoteRepository::create(const QString &folder, const QString &title, cons
     return {};
 }
 
+QString NoteRepository::createSecureCopy(const QString &folder, const QString &title,
+                                         const QByteArray &bytes, QString *err) {
+    if (bytes.size() > 1024 * 1024) { if (err) *err = "content exceeds 1 MiB limit"; return {}; }
+    if (!ensureSecureRoot(err)) return {};
+    QString base = title;
+    base.replace(QRegularExpression("[/\\\\\\x00-\\x1f]"), " ");
+    base = base.trimmed();
+    while (base.startsWith('.')) base.remove(0, 1);
+    base = base.trimmed();
+    if (base.isEmpty()) base = "Untitled";
+    base = base.left(120);
+    QString dirRel = QDir::cleanPath(folder);
+    if (dirRel == ".") dirRel.clear();
+    if ((!dirRel.isEmpty() && (absolutePath(dirRel).isEmpty() || dirRel.split('/').contains("..")))) {
+        if (err) *err = "invalid or unsafe folder";
+        return {};
+    }
+    for (int i = 1; i < 10000; ++i) {
+        const QString name = i == 1 ? base + ".md" : base + " " + QString::number(i) + ".md";
+        const QString rel = dirRel.isEmpty() ? name : dirRel + '/' + name;
+        if (m_secureSaveGuards.contains(rel)) continue;
+        const State &destinationState = m_state.value(rel);
+        if (destinationState.inflight || destinationState.pending || destinationState.failed
+            || destinationState.conditionalInflight) continue;
+        RecoveryEntry priorDraft;
+        bool hasPriorDraft = false;
+        QString error;
+        if (!m_recovery.readUnresolved(m_root, rel, &priorDraft, &hasPriorDraft, &error)) {
+            if (err) *err = "cannot inspect copy recovery state: " + error;
+            return {};
+        }
+        if (hasPriorDraft) continue;
+        ConditionalSnapshot present;
+        if (readConditionalSnapshot(rel, &present, &error)) continue;
+        if (error != "target missing") { if (err) *err = "cannot securely inspect copy destination: " + error; return {}; }
+        if (!m_recovery.writePending(m_root, rel, bytes, nullptr, 0, &error)) {
+            if (err) *err = "recovery copy failed: " + error;
+            return {};
+        }
+        const auto io = createSecureExclusive(m_secureRoot, rel, bytes);
+        if (io.kind == SecureWriteKind::Exists) { m_recovery.resolve(m_root, rel); continue; }
+        if (io.kind != SecureWriteKind::Saved) {
+            if (err) *err = io.detail.isEmpty() ? "secure copy failed" : io.detail;
+            return {};
+        }
+        m_recovery.resolve(m_root, rel);
+        State &st = m_state[rel];
+        st.hasBaseline = true;
+        st.baseHash = contentHash(bytes);
+        st.baseRev = ++m_nextRev;
+        emit libraryChanged(dirRel);
+        return rel;
+    }
+    if (err) *err = "no free filename";
+    return {};
+}
+
 bool NoteRepository::rename(const QString &rel, const QString &newRel, QString *err) {
     QString a = absolutePath(rel), b = absolutePath(newRel);
     if (a.isEmpty() || b.isEmpty()) { if (err) *err = "invalid path"; return false; }
+    if (newRel != rel && m_secureSaveGuards.contains(newRel)) { if (err) *err = "destination has an active secure save guard"; return false; }
     if (m_state.value(rel).inflight || m_state.value(rel).pending) { if (err) *err = "save in progress"; return false; }
+    const bool guarded = m_secureSaveGuards.contains(rel);
+    if (guarded) {
+        if (!renameSecureFile(m_secureRoot, rel, newRel, err)) return false;
+        m_secureSaveGuards.insert(newRel, m_secureSaveGuards.take(rel));
+    } else {
     if (QFileInfo::exists(b)) { if (err) *err = "destination exists"; return false; }
     QDir().mkpath(QFileInfo(b).absolutePath());
     QFile f(a);
     if (!f.rename(b)) { if (err) *err = f.errorString(); return false; }
+    }
     bool wasWatched = m_watched.contains(rel);
     if (m_state.contains(rel)) m_state[newRel] = m_state.take(rel); // before unwatch(): unwatch drops idle state
     unwatch(rel);
@@ -437,6 +931,13 @@ QList<RecoveryEntry> NoteRepository::recoverableDrafts() {
     return out;
 }
 
-void NoteRepository::resolveRecovery(const QString &rel) { m_recovery.resolve(m_root, rel); }
+void NoteRepository::resolveRecovery(const QString &rel) {
+    m_recovery.resolve(m_root, rel);
+    if (auto it = m_state.find(rel); it != m_state.end()) {
+        it->liveRecoveryOwned = false;
+        it->liveRecoveryBaseRev = 0;
+        it->liveRecoveryFingerprint.clear();
+    }
+}
 
 } // namespace hn::core

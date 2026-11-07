@@ -126,6 +126,7 @@ AppController::AppController(ControllerOptions opt, QObject *parent)
     if (!m_opt.notesDir.isEmpty()) m_settings.notesFolder = QDir::cleanPath(QFileInfo(m_opt.notesDir).absoluteFilePath());   // env override (HN_NOTES_DIR) is session-only
     m_repo = std::make_unique<NoteRepository>(root, m_stateDir + "/recovery");
     m_readFacade = std::make_unique<ReadFacade>(*this, statePath(QStringLiteral("mcp-read-grant.json")));
+    m_writeFacade = std::make_unique<WriteFacade>(*this, statePath(QStringLiteral("mcp-write-grant.json")));
     ui::animation().reduceMotion = m_settings.reduceMotion;
     applyThemeNow();
     connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
@@ -181,6 +182,7 @@ AppController::AppController(ControllerOptions opt, QObject *parent)
         QString serviceError;
         if (!startReadService(&serviceError)) {
             stopReadService();
+            revokeWriteAccess(tr("after the local service failed to start"));
             const ReadError revoked = m_readFacade->setReadAccessEnabled(false);
             if (revoked != ReadError::None)
                 emit errorOccurred(tr("Could not revoke the saved read-only grant after the local service failed to start."));
@@ -191,6 +193,7 @@ AppController::AppController(ControllerOptions opt, QObject *parent)
 
 AppController::~AppController() {
     m_exiting = true;
+    if (m_writeFacade) m_writeFacade->retireRuntime();
     stopReadService();
     if (m_ipc) { m_ipc->disconnect(this); m_ipc.reset(); }   // its stop() emits connectionChanged: must not reach members already destroyed
     for (const auto &w : std::as_const(m_stickies)) if (w) w->detach();
@@ -223,6 +226,7 @@ bool AppController::startReadService(QString *error) {
         [this]() -> std::optional<quint64> {
             const ReadStatus status = m_readFacade ? m_readFacade->getStatus() : ReadStatus{};
             if (!status.accessEnabled) {
+                revokeWriteAccess(tr("because the notes library is unavailable"));
                 QTimer::singleShot(0, this, [this] {
                     if (m_readFacade && !m_readFacade->getStatus().accessEnabled) { stopReadService(); emit readAccessChanged(); }
                 });
@@ -247,6 +251,7 @@ void AppController::stopReadService() {
 }
 
 void AppController::revokeReadAccessForLibraryChange() {
+    revokeWriteAccess(tr("after the notes folder changed"));
     stopReadService();
     if (!m_readFacade) return;
     if (m_readFacade->setReadAccessEnabled(false) != ReadError::None)
@@ -254,23 +259,35 @@ void AppController::revokeReadAccessForLibraryChange() {
     emit readAccessChanged();
 }
 
+void AppController::revokeWriteAccess(const QString &context) {
+    if (m_writeFacade && m_writeFacade->revoke() == ReadError::PersistenceFailure)
+        emit errorOccurred(tr("Assistant editing was disabled in memory, but its revocation could not be saved %1.").arg(context));
+}
+
 ReadError AppController::setReadAccessEnabled(bool enabled) {
     if (!m_readFacade) return ReadError::Disabled;
     if (!enabled) {
+        revokeWriteAccess(tr("after read access was disabled"));
         stopReadService(); // Runtime access is gone even if writing the revoke marker fails.
         const auto result = m_readFacade->setReadAccessEnabled(false);
         emit readAccessChanged();
         return result;
     }
 
+    if (m_writeFacade) m_writeFacade->retireRuntime();
     stopReadService(); // A new enable operation always rotates the runtime capability.
     const ReadError result = m_readFacade->setReadAccessEnabled(true);
-    if (result != ReadError::None) { emit readAccessChanged(); return result; }
+    if (result != ReadError::None) {
+        revokeWriteAccess(tr("because read access could not be enabled"));
+        emit readAccessChanged(); return result;
+    }
+    if (m_writeFacade) m_writeFacade->rotateRuntime();
     if (m_opt.readServiceEndpoint.isEmpty()) { emit readAccessChanged(); return ReadError::None; }
     QString serviceError;
     if (startReadService(&serviceError)) { emit readAccessChanged(); return ReadError::None; }
 
     stopReadService();
+    revokeWriteAccess(tr("after the local service failed to start"));
     const ReadError revokeResult = m_readFacade->setReadAccessEnabled(false);
     emit errorOccurred(tr("Could not start the local read-only service: %1").arg(serviceError));
     if (revokeResult != ReadError::None)
@@ -281,6 +298,7 @@ ReadError AppController::setReadAccessEnabled(bool enabled) {
 
 ReadStatus AppController::readAccessStatus() {
     const ReadStatus status = m_readFacade ? m_readFacade->getStatus() : ReadStatus{};
+    if (!status.accessEnabled) revokeWriteAccess(tr("because the notes library is unavailable"));
     if (!status.accessEnabled && m_readService) {
         QTimer::singleShot(0, this, [this] {
             if (m_readFacade && !m_readFacade->getStatus().accessEnabled) { stopReadService(); emit readAccessChanged(); }
@@ -289,8 +307,29 @@ ReadStatus AppController::readAccessStatus() {
     return status;
 }
 
+ReadError AppController::setWriteAccessEnabled(bool enabled) {
+    if (!m_writeFacade) return ReadError::Disabled;
+    const ReadError result = m_writeFacade->setWriteAccessEnabled(enabled);
+    emit readAccessChanged();
+    return result;
+}
+
+WriteStatus AppController::writeAccessStatus() {
+    return m_writeFacade ? m_writeFacade->getStatus() : WriteStatus{};
+}
+
+void AppController::notifyClosedWrite(const QString &relativePath) {
+    if (m_index) m_index->updatePath(relativePath);
+    emit notesChanged();
+}
+
 ReadResult AppController::readNoteForAssistant(const QString &relativePath) {
-    if (m_readFacade) return m_readFacade->readNote(relativePath);
+    if (m_readFacade) {
+        ReadResult result = m_readFacade->readNote(relativePath);
+        if (result.ok && m_writeFacade && m_writeFacade->getStatus().accessEnabled)
+            result.snapshot.writeRevision = m_writeFacade->captureWriteRevision(relativePath, result.snapshot);
+        return result;
+    }
     ReadResult result;
     result.error = ReadError::Disabled;
     return result;
@@ -308,6 +347,7 @@ QJsonObject AppController::handleReadServiceRequest(const QJsonObject &request) 
     const QString operation = request.value(QStringLiteral("operation")).toString();
     if (operation == QLatin1String("get_status")) {
         const ReadStatus status = readAccessStatus();
+        const WriteStatus writeStatus = writeAccessStatus();
         const QJsonObject limits{
             {QStringLiteral("maxRequestBytes"), hn::platform::ReadServiceLimits::MaxRequestBytes},
             {QStringLiteral("maxResponseBytes"), hn::platform::ReadServiceLimits::MaxResponseBytes},
@@ -316,15 +356,23 @@ QJsonObject AppController::handleReadServiceRequest(const QJsonObject &request) 
             {QStringLiteral("frameDeadlineMs"), hn::platform::ReadServiceLimits::FrameDeadlineMs},
             {QStringLiteral("clientDeadlineMs"), hn::platform::ReadServiceLimits::ClientDeadlineMs},
             {QStringLiteral("operationDeadlineMs"), hn::platform::ReadServiceLimits::OperationDeadlineMs}};
+        QJsonObject statusResult{
+            {QStringLiteral("appVersion"), QStringLiteral(HN_VERSION)},
+            {QStringLiteral("accessMode"), writeStatus.accessEnabled ? QStringLiteral("read_write") : QStringLiteral("read_only")},
+            {QStringLiteral("library"), QJsonObject{{QStringLiteral("id"), status.libraryId}, {QStringLiteral("name"), status.libraryName}}},
+            {QStringLiteral("indexState"), status.indexState},
+            {QStringLiteral("indexDetail"), status.indexDetail},
+            {QStringLiteral("runtimeEpoch"), QString::number(status.runtimeEpoch)},
+            {QStringLiteral("limits"), limits},
+            {QStringLiteral("writeLimits"), QJsonObject{
+                {QStringLiteral("retryWindowMs"), 1800000},
+                {QStringLiteral("maxReceipts"), 256},
+                {QStringLiteral("maxReceiptBytes"), 1048576},
+                {QStringLiteral("maxActiveWrites"), 4},
+                {QStringLiteral("maxContentBytes"), 1048576}}}};
+        if (writeStatus.accessEnabled) statusResult.insert(QStringLiteral("writeEpoch"), writeStatus.epoch);
         return {{QStringLiteral("ok"), true},
-                {QStringLiteral("result"), QJsonObject{
-                    {QStringLiteral("appVersion"), QStringLiteral(HN_VERSION)},
-                    {QStringLiteral("accessMode"), QStringLiteral("read_only")},
-                    {QStringLiteral("library"), QJsonObject{{QStringLiteral("id"), status.libraryId}, {QStringLiteral("name"), status.libraryName}}},
-                    {QStringLiteral("indexState"), status.indexState},
-                    {QStringLiteral("indexDetail"), status.indexDetail},
-                    {QStringLiteral("runtimeEpoch"), QString::number(status.runtimeEpoch)},
-                    {QStringLiteral("limits"), limits}}}};
+                {QStringLiteral("result"), statusResult}};
     }
 
     if (operation == QLatin1String("read_note")) {
@@ -378,14 +426,69 @@ QJsonObject AppController::handleReadServiceRequest(const QJsonObject &request) 
             }
             return QStringLiteral("unknown");
         }();
+        QJsonObject noteResult{{QStringLiteral("path"), result.snapshot.relativePath},
+                               {QStringLiteral("source"), source},
+                               {QStringLiteral("saveState"), state},
+                               {QStringLiteral("revision"), QString::fromLatin1(result.snapshot.token)},
+                               {QStringLiteral("markdown"), markdown}};
+        if (!result.snapshot.writeRevision.isEmpty())
+            noteResult.insert(QStringLiteral("writeRevision"), QString::fromLatin1(result.snapshot.writeRevision));
         return {{QStringLiteral("ok"), true},
-                {QStringLiteral("result"), QJsonObject{
-                    {QStringLiteral("path"), result.snapshot.relativePath},
-                    {QStringLiteral("source"), source},
-                    {QStringLiteral("saveState"), state},
-                    {QStringLiteral("revision"), QString::fromLatin1(result.snapshot.token)},
-                    {QStringLiteral("markdown"), markdown}}}};
+                {QStringLiteral("result"), noteResult}};
     }
+
+    auto operationResult = [](const OperationResult &result) {
+        QJsonObject value{
+            {QStringLiteral("operationId"), result.operationId},
+            {QStringLiteral("writeEpoch"), result.writeEpoch},
+            {QStringLiteral("state"), [&] {
+                switch (result.state) {
+                case OperationState::Refused: return QStringLiteral("refused");
+                case OperationState::Accepted: return QStringLiteral("accepted");
+                case OperationState::Applied: return QStringLiteral("applied");
+                case OperationState::Saved: return QStringLiteral("saved");
+                case OperationState::Conflict: return QStringLiteral("conflict");
+                case OperationState::Failed: return QStringLiteral("failed");
+                case OperationState::EpochExpired: return QStringLiteral("epoch_expired");
+                }
+                return QStringLiteral("failed");
+            }()},
+            {QStringLiteral("code"), result.code},
+            {QStringLiteral("terminal"), result.terminal},
+            {QStringLiteral("detail"), result.detail},
+            {QStringLiteral("persistence"), result.persistence}};
+        if (!result.path.isEmpty()) value.insert(QStringLiteral("path"), result.path);
+        if (result.state == OperationState::Refused || result.state == OperationState::EpochExpired) {
+            const QString message = result.detail.isEmpty()
+                ? QStringLiteral("The write operation was refused.") : result.detail;
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QJsonObject{
+                                   {QStringLiteral("code"), result.code},
+                                   {QStringLiteral("message"), message}}}};
+        }
+        return QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("result"), value}};
+    };
+    const QJsonObject args = request.value(QStringLiteral("arguments")).toObject();
+    if (operation == QLatin1String("create_note")) {
+        const auto result = writeFacade().createNote(args.value(QStringLiteral("title")).toString(),
+            args.value(QStringLiteral("folder")).toString(), args.value(QStringLiteral("content")).toString().toUtf8(),
+            args.value(QStringLiteral("operationId")).toString(), args.value(QStringLiteral("writeEpoch")).toString());
+        return operationResult(result);
+    }
+    if (operation == QLatin1String("append_note") || operation == QLatin1String("update_note")) {
+        const QString path = args.value(QStringLiteral("path")).toString();
+        const QByteArray content = args.value(QStringLiteral("content")).toString().toUtf8();
+        const QByteArray revision = args.value(QStringLiteral("writeRevision")).toString().toLatin1();
+        const QString id = args.value(QStringLiteral("operationId")).toString();
+        const QString epoch = args.value(QStringLiteral("writeEpoch")).toString();
+        const auto result = operation == QLatin1String("append_note")
+            ? writeFacade().appendNote(path, content, revision, id, epoch)
+            : writeFacade().updateNote(path, content, revision, id, epoch);
+        return operationResult(result);
+    }
+    if (operation == QLatin1String("get_operation_status"))
+        return operationResult(writeFacade().getOperationStatus(args.value(QStringLiteral("operationId")).toString(),
+                                                                 args.value(QStringLiteral("writeEpoch")).toString()));
 
     return {{QStringLiteral("ok"), false},
             {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), QStringLiteral("unsupported_operation")},
@@ -717,7 +820,10 @@ bool AppController::popIn(const QString &rel) {
     StickyWindow *w = stickyOf(rel);
     if (!s || !w) {   // sticky already closed (note released) or never a sticky: open it in the organizer
         openInOrganizer(rel);
-        if (m_organizer) m_organizer->present(true);
+        if (m_organizer) {
+            m_organizer->present(true);
+            if (auto *active = m_organizer->currentSession()) active->editor()->focusEditor();
+        }
         return true;
     }
     ensureOrganizer();
@@ -735,6 +841,7 @@ bool AppController::popIn(const QString &rel) {
     removeSessionEntry(rel);
     m_organizer->attachSession(s);
     m_organizer->present(true);
+    s->editor()->focusEditor();
     return true;
 }
 

@@ -25,7 +25,7 @@ Choose the method that fits what you have. Each installs the same pacman package
 
 ### 1. A release package
 
-The source version is 0.4.0. Its public tag and signed package have not been published. An installed 0.3.0 application stays at that version until you install an update; build from source to use the 0.4.0 features.
+The installed package is 0.5.0-1. Host-side package integrity verification passed. Public release entries and signed package assets are still pending.
 
 Use this route once the release page provides the signed package files listed below.
 
@@ -41,7 +41,7 @@ Use this route once the release page provides the signed package files listed be
 3. Verify the package against the signature. You should see `Good signature` and the same fingerprint:
 
    ```sh
-   gpg --verify hyprnotes-0.4.0-1-x86_64.pkg.tar.zst.sig hyprnotes-0.4.0-1-x86_64.pkg.tar.zst
+   gpg --verify hyprnotes-0.5.0-1-x86_64.pkg.tar.zst.sig hyprnotes-0.5.0-1-x86_64.pkg.tar.zst
    ```
 
    gpg may also warn that the key is not certified with a trusted signature. That is normal for a key you haven't signed yourself; the fingerprint match is the check that counts.
@@ -58,7 +58,7 @@ Use this route once the release page provides the signed package files listed be
 ```sh
 git clone https://github.com/RolittapesReal/hyprnotes.git
 cd hyprnotes
-HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.4.0 bash packaging/bootstrap/install.sh
+HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.5.0 bash packaging/bootstrap/install.sh
 ```
 
 The script has the release signing key's fingerprint built in (`1B42F4BE4E8C0722BE5D6EBD40A7D03B60FA39B5`). It downloads from the matching release page.
@@ -77,7 +77,7 @@ Exit codes: 2 for a setup problem, 3 for a download or metadata problem, 4 for a
 
 ### 3. Build the package yourself
 
-Build from a fresh clone to use the 0.4.0 source version before its release package is published, or whenever you need a change that is not in a release package.
+Build from a fresh clone to package the current source checkout. The installed 0.5.0-1 package passed host-side integrity verification; public release entries and signed assets remain pending.
 
 ```sh
 git clone https://github.com/RolittapesReal/hyprnotes.git

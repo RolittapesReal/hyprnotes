@@ -138,6 +138,60 @@ private slots:
         QCOMPARE(controller.organizer()->currentSession()->editor()->toMarkdownBytes(), bytes);
         QCOMPARE(lib.read("file.md"), bytes);
     }
+    void transferFromStickyFocusesActiveEditor_data() {
+        QTest::addColumn<int>("modeValue");
+        QTest::newRow("visual") << int(hn::editor::Mode::Visual);
+        QTest::newRow("source") << int(hn::editor::Mode::Source);
+    }
+    void transferFromStickyFocusesActiveEditor() {
+        QFETCH(int, modeValue);
+        Lib lib; lib.write("file.md", "# Transfer test\n\nBody.\n");
+        AppController controller(lib.opts());
+        auto settings = controller.settings(); settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs());
+        controller.showOrganizer(true);
+        auto *organizer = controller.organizer(); QVERIFY(organizer);
+        organizer->focusSearch();
+        auto *session = controller.openSticky("file.md"); QVERIFY(session);
+        auto *editor = session->editor(); QVERIFY(editor);
+        QVERIFY(editor->setMode(static_cast<hn::editor::Mode>(modeValue)));
+        typeText(session, "XYZ");
+        QWidget *activeEdit = editor->activeEdit(); QVERIFY(activeEdit);
+        if (auto *plain = qobject_cast<QPlainTextEdit *>(activeEdit)) {
+            auto cursor = plain->textCursor(); cursor.setPosition(qMax(0, cursor.position() - 1)); plain->setTextCursor(cursor);
+        } else if (auto *rich = qobject_cast<QTextEdit *>(activeEdit)) {
+            auto cursor = rich->textCursor(); cursor.setPosition(qMax(0, cursor.position() - 1)); rich->setTextCursor(cursor);
+        } else {
+            QFAIL("Active editor control is not a text editor");
+        }
+        const int caret = session->cursorPosition();
+        const QByteArray content = editor->toMarkdownBytes();
+        QVERIFY(editor->canUndo());
+
+        auto *window = controller.stickyOf("file.md"); QVERIFY(window);
+        window->resize(260, 180);
+        QTRY_VERIFY(window->isActiveWindow());
+        auto *actions = window->header()->findChild<hn::app::ui::IconButton *>("hnStickyWindowActions");
+        QVERIFY(actions && actions->isVisible());
+        actions->click();
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget()); QVERIFY(menu);
+        QWindow *target = QGuiApplication::focusWindow(); QVERIFY(target);
+        QTest::keyClick(target, Qt::Key_Down);
+        QVERIFY(menu->activeAction());
+        QCOMPARE(menu->activeAction()->text(), QStringLiteral("Move to Organizer"));
+        target = QGuiApplication::focusWindow(); QVERIFY(target);
+        QTest::keyClick(target, Qt::Key_Return);
+
+        QTRY_VERIFY(!controller.stickyOf("file.md"));
+        QCOMPARE(controller.organizer()->currentSession(), session);
+        QCOMPARE(controller.organizer()->currentSession()->editor(), editor);
+        QCOMPARE(editor->activeEdit(), activeEdit);
+        QTRY_COMPARE(QApplication::focusWidget(), activeEdit);
+        QCOMPARE(session->cursorPosition(), caret);
+        QCOMPARE(editor->toMarkdownBytes(), content);
+        QVERIFY(editor->canUndo());
+        QCOMPARE(session, controller.session("file.md"));
+    }
     void renameDialogExplainsFileAndPreservesHeading() {
         QFETCH(bool, accept);
         Lib lib; const QByteArray bytes("# UI consistency audit\n\nBody text.\n");

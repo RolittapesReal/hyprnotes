@@ -33,6 +33,7 @@ public:
 
     // ---- document ----
     void load(const QByteArray &fileBytes);
+    bool replaceMarkdownBytesUndoably(const QByteArray &bytes, QString *error = nullptr);
     QByteArray toMarkdownBytes() const;
     Mode mode() const { return m_mode; }
     QString modeReason() const { return m_reason; }
@@ -153,9 +154,13 @@ signals:
     void completionDismissed();
 
 private:
-    void switchTo(Mode m, const QString &reason);
-    void setVisualContent(const QString &md);
+    void switchTo(Mode m, const QString &reason, bool notify = true);
+    void notifyModeChanged();
+    void setVisualContent(const QString &md, bool newEpoch = true);
     void setSourceContent(const QString &text);
+    void applyReplaceBytes(const QByteArray &bytes, Mode target, const QString &reason, int cursorPos, int cursorAnchor,
+                           int scrollValue, const QList<QPair<int, int>> &listIdsBefore = {}, bool restoreListIds = false);
+    bool replaceVisualSafe(const QByteArray &body, QString *reason) const;
     void applyModeState(Mode m, const QString &text);
     QString roundTripProblem(const QString &md) const;
     QString decoded(const QByteArray &bytes) const;
@@ -188,6 +193,8 @@ private:
     bool m_invalid = false, m_loading = false, m_bom = false;
     int m_nl = 0;   // 0 LF, 1 CRLF, 2 CR
     QByteArray m_orig;
+    QByteArray m_exactBytes;
+    int m_exactRev = -1;
     int m_origRev = 0, m_savedRev = 0;
     hn::theme::Theme m_theme;
     qreal m_lh = 1.45;

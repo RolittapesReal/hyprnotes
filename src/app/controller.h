@@ -17,6 +17,7 @@
 #include "organizer_window.h"
 #include "plugin_service.h"
 #include "read_facade.h"
+#include "write_facade.h"
 #include "sticky_window.h"
 #include <QHash>
 #include <QObject>
@@ -88,6 +89,9 @@ public:
     bool acknowledgeMarketNotice();                // false when the marker could not be written
     ReadError setReadAccessEnabled(bool enabled);
     ReadStatus readAccessStatus();
+    WriteFacade &writeFacade() { return *m_writeFacade; }
+    ReadError setWriteAccessEnabled(bool enabled);
+    WriteStatus writeAccessStatus();
     ReadResult readNoteForAssistant(const QString &relativePath);
     QString readServiceCapability() const;
     QString readServiceEndpoint() const;
@@ -192,6 +196,7 @@ signals:
 private:
     friend class StickyWindow;
     friend class OrganizerWindow;
+    friend class WriteFacade;
     NoteSession *createSession(const QString &rel);
     StickyWindow *createSticky(NoteSession *s, bool focus, const hn::platform::WindowState *restore);
     void release(const QString &rel);
@@ -231,6 +236,8 @@ private:
     bool startReadService(QString *error = nullptr);
     void stopReadService();
     void revokeReadAccessForLibraryChange();
+    void revokeWriteAccess(const QString &context);
+    void notifyClosedWrite(const QString &relativePath);
     QJsonObject handleReadServiceRequest(const QJsonObject &request);
 
     ControllerOptions m_opt;
@@ -244,6 +251,7 @@ private:
     hn::theme::Theme m_theme;
     std::unique_ptr<hn::core::NoteRepository> m_repo;
     std::unique_ptr<ReadFacade> m_readFacade;
+    std::unique_ptr<WriteFacade> m_writeFacade;
     std::unique_ptr<ReadSearch> m_readSearch;
     std::unique_ptr<ReadDiscovery> m_readDiscovery;
     std::unique_ptr<hn::platform::ReadService> m_readService;

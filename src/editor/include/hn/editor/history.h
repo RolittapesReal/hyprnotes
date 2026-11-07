@@ -36,8 +36,11 @@ struct Tx {
     TxKind kind = TxKind::Structure;
     Region before, after;                 // region txs
     QString textBefore, textAfter;        // ModeSwitch / Replace payload (markdown or source text)
+    QByteArray bytesBefore, bytesAfter;    // Exact Replace payload, including BOM and newline bytes
+    QList<QPair<int, int>> listIdsBefore;   // Original QTextList id and first block, for prior Replace history replay
     int modeFrom = 0, modeTo = 0;         // ModeSwitch: 0 visual, 1 source
     int curBeforePos = 0, curBeforeAnchor = 0, curAfterPos = 0, curAfterAnchor = 0;
+    int scrollBefore = 0, scrollAfter = 0;
     qint64 time = 0;
     qint64 payload = 0;                   // accounted bytes held in memory
     std::shared_ptr<QTemporaryFile> spill; // non-null => before/after/text live on disk
@@ -61,6 +64,8 @@ public:
     qint64 now() const;
     void clear();
     PushResult push(Tx tx);
+    bool prepare(Tx &tx, QString *err = nullptr);
+    PushResult pushPrepared(Tx tx);
     bool canUndo() const { return m_pos > 0; }
     bool canRedo() const { return m_pos < int(m_txs.size()); }
     const Tx *peekUndo() const { return canUndo() ? &m_txs[m_pos - 1] : nullptr; }
@@ -126,6 +131,7 @@ public:
     bool redoRegion();
     void pushModeTx(Tx tx);             // ModeSwitch / Replace: caller did the work
     void newEpoch() { ++m_epoch; m_remap.clear(); }
+    void remapListId(int oldId, int newId) { m_remap[oldId] = newId; }
     int epoch() const { return m_epoch; }
     int revision() const { return m_revision; }
     void resetRevision() { m_revision = 0; m_dirty = false; }
