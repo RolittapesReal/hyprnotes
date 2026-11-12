@@ -11,6 +11,7 @@
 #include <QCheckBox>
 #include <QElapsedTimer>
 #include <QFontDatabase>
+#include <QGraphicsDropShadowEffect>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -505,6 +506,189 @@ private slots:
         }
         QCOMPARE(controller.notesRoot(), expected);
         QCOMPARE(hn::theme::Config(lib.cfg).settings().notesFolder, expected);
+    }
+
+    void firstRunTiledWindowKeepsFormTogether_data() {
+        QTest::addColumn<QString>("colorScheme");
+        QTest::addColumn<int>("fontSize");
+        QTest::newRow("light") << QStringLiteral("light") << 14;
+        QTest::newRow("dark") << QStringLiteral("dark") << 14;
+        QTest::newRow("light-large") << QStringLiteral("light") << 32;
+        QTest::newRow("dark-large") << QStringLiteral("dark") << 32;
+    }
+    void firstRunTiledWindowKeepsFormTogether() {
+        QFETCH(QString, colorScheme);
+        QFETCH(int, fontSize);
+        PolishProfile profile;
+        apptest::Lib lib;
+        AppController controller(lib.opts());
+        scheme(controller, colorScheme, fontSize);
+        lib.write("occupied.md", "keep\n");
+        int stage = 0;
+        bool compactHeading = false, groupedActions = false, errorVisible = false, panelStyled = false, folderNamed = false, errorFits = false, compactScrollWorks = false, panelDepth = false;
+        ModalProbe probe([&](QDialog *dialog) {
+            if (stage++ == 0) { dialog->resize(fontSize == 32 ? QSize(520, 600) : QSize(1920, 1040)); return false; }
+            auto *edit = dialog->findChild<QLineEdit *>();
+            auto *use = button(dialog, "Use this folder");
+            auto *heading = label(dialog, "Where should your notes live?");
+            auto *footer = label(dialog, "Closing this dialog uses the default notes folder.");
+            if (!edit || !use || !heading || !footer) { dialog->reject(); return true; }
+            edit->setText(lib.notes + "/occupied.md");
+            use->click();
+            if (stage == 2) return false;
+            auto *error = dialog->findChild<QLabel *>("hnFirstRunFolderError");
+            auto *panel = dialog->findChild<QWidget *>("hnFirstRunPanel");
+            panelStyled = panel && panel->styleSheet().contains(controller.theme().border.name())
+                && panel->palette().color(QPalette::Window) == controller.theme().surface;
+            const auto *shadow = panel ? qobject_cast<QGraphicsDropShadowEffect *>(panel->graphicsEffect()) : nullptr;
+            panelDepth = shadow && shadow->blurRadius() > 0 && shadow->offset().y() > 0 && shadow->color().alpha() > 0;
+            auto *folder = label(dialog, "Notes folder");
+            folderNamed = folder && folder->buddy() == edit;
+            compactHeading = heading->height() <= qMax(heading->heightForWidth(heading->width()), heading->fontMetrics().height()) * 2;
+            const auto form = inWidget(heading, dialog).united(inWidget(use, dialog));
+            groupedActions = form.height() < dialog->height() / 2
+                && inWidget(use, dialog).top() - inWidget(footer, dialog).bottom() < heading->fontMetrics().height() * 4;
+            errorVisible = error && error->isVisibleTo(dialog);
+            errorFits = error && panel && panel->rect().contains(inWidget(error, panel))
+                && error->height() >= error->heightForWidth(error->width());
+            const QString out = qEnvironmentVariable("HN_SCREENSHOT_DIR");
+            if (!out.isEmpty()) dialog->grab().save(out + "/first-run-tiled-" + QString::fromLatin1(QTest::currentDataTag()) + ".png");
+            if (fontSize == 32) {
+                auto *scroll = dialog->findChild<QScrollArea *>("hnFirstRunScroll");
+                if (scroll && error) {
+                    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+                    QCoreApplication::processEvents();
+                    compactScrollWorks = scroll->verticalScrollBar()->maximum() > 0
+                        && scroll->viewport()->rect().contains(inWidget(error, scroll->viewport()))
+                        && error->height() >= error->heightForWidth(error->width())
+                        && dialog->rect().contains(inWidget(use, dialog));
+                    if (!out.isEmpty()) dialog->grab().save(out + "/first-run-scrolled-" + colorScheme + ".png");
+                }
+            }
+            edit->setText(lib.dir.filePath("new-notes"));
+            use->click();
+            return true;
+        });
+        QCOMPARE(runFirstRunDialog(lib.dir.filePath("suggested")), lib.dir.filePath("new-notes"));
+        QVERIFY(probe.seen && !probe.expired);
+        QVERIFY(errorVisible);
+        QVERIFY2(panelStyled, "Setup needs a distinct themed surface and border");
+        QVERIFY(panelDepth);
+        QVERIFY(folderNamed);
+        if (fontSize == 14) QVERIFY(errorFits);
+        else QVERIFY2(compactScrollWorks, "Large-text errors must be readable by scrolling while actions remain available");
+        QVERIFY2(compactHeading, "The heading and accent must keep their text height in a tiled window");
+        if (fontSize == 14) QVERIFY2(groupedActions, "The form and its actions must stay together instead of filling the screen height");
+        QCOMPARE(lib.read("occupied.md"), QByteArray("keep\n"));
+    }
+
+    void firstRunLongPathCanBeInspectedAndCorrectedWithKeyboard() {
+        PolishProfile profile;
+        apptest::Lib lib;
+        AppController controller(lib.opts());
+        scheme(controller, "dark", 32);
+        const QString longPath = lib.dir.filePath(QString(100, QLatin1Char('x')) + "/<notes>&drafts");
+        const QString corrected = lib.dir.filePath("keyboard-notes");
+        bool disclosed = false, selected = false;
+        int stage = 0;
+        ModalProbe probe([&](QDialog *dialog) {
+            if (stage++ == 0) { dialog->resize(520, 600); return false; }
+            auto *edit = dialog->findChild<QLineEdit *>();
+            if (!edit) { dialog->reject(); return true; }
+            disclosed = edit->toolTip().contains(longPath.toHtmlEscaped())
+                && edit->accessibleDescription().contains(longPath);
+            edit->setFocus();
+            QTest::keyClick(edit, Qt::Key_A, Qt::ControlModifier);
+            selected = edit->selectedText() == longPath;
+            QTest::keyClicks(edit, corrected);
+            QTest::keyClick(edit, Qt::Key_Return);
+            return true;
+        });
+        QCOMPARE(runFirstRunDialog(longPath), corrected);
+        QVERIFY(probe.seen && !probe.expired);
+        QVERIFY2(disclosed, "The entire folder path must be available without relying on the clipped input tail");
+        QVERIFY(selected);
+    }
+
+    void firstRunKeepsDialogOpenForFileAndAcceptsNewDirectory() {
+        PolishProfile profile;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString filePath = dir.filePath("not-a-folder");
+        QFile file(filePath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("keep"), qint64(4));
+        file.close();
+        const QString newFolder = dir.filePath("new-notes");
+        bool stayedOpen = false, errorVisible = false;
+        ModalProbe probe([&](QDialog *dialog) {
+            auto *edit = dialog->findChild<QLineEdit *>();
+            auto *use = button(dialog, "Use this folder");
+            if (!edit || !use) { dialog->reject(); return true; }
+            edit->setText(filePath);
+            use->click();
+            stayedOpen = dialog->isVisible();
+            if (stayedOpen) {
+                for (auto *message : dialog->findChildren<QLabel *>())
+                    errorVisible |= message->isVisible() && message->text().contains("directory", Qt::CaseInsensitive);
+                edit->setText(newFolder);
+                use->click();
+            }
+            return true;
+        });
+
+        const QString selected = runFirstRunDialog(dir.filePath("suggested"));
+
+        QVERIFY(probe.seen && !probe.expired);
+        QVERIFY(stayedOpen);
+        QVERIFY(errorVisible);
+        QCOMPARE(selected, newFolder);
+        QFile unchanged(filePath);
+        QVERIFY(unchanged.open(QIODevice::ReadOnly));
+        QCOMPARE(unchanged.readAll(), QByteArray("keep"));
+    }
+
+    void firstRunCloseRejectsFileDefaultAndAllowsCorrection() {
+        PolishProfile profile;
+        for (int dismissal : {0, 1, 2}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString defaultFile = dir.filePath("default-is-a-file");
+            QFile file(defaultFile);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("keep"), qint64(4));
+            file.close();
+            const QString newFolder = dir.filePath("new-notes");
+            bool stayedOpen = false, errorVisible = false;
+            ModalProbe probe([&](QDialog *dialog) {
+                if (dismissal == 0) {
+                    if (auto *close = button(dialog, "Close")) close->click();
+                    else { dialog->reject(); return true; }
+                } else if (dismissal == 1) QTest::keyClick(dialog, Qt::Key_Escape);
+                else {
+                    if (auto *edit = dialog->findChild<QLineEdit *>()) edit->clear();
+                    if (auto *use = button(dialog, "Use this folder")) use->click();
+                }
+                stayedOpen = dialog->isVisible();
+                if (stayedOpen) {
+                    for (auto *message : dialog->findChildren<QLabel *>())
+                        errorVisible |= message->isVisible() && message->text().contains("directory", Qt::CaseInsensitive);
+                    if (auto *edit = dialog->findChild<QLineEdit *>()) edit->setText(newFolder);
+                    if (auto *use = button(dialog, "Use this folder")) use->click();
+                }
+                return true;
+            });
+
+            const QString selected = runFirstRunDialog(defaultFile);
+
+            QVERIFY(probe.seen && !probe.expired);
+            QVERIFY(stayedOpen);
+            QVERIFY(errorVisible);
+            QCOMPARE(selected, newFolder);
+            QFile unchanged(defaultFile);
+            QVERIFY(unchanged.open(QIODevice::ReadOnly));
+            QCOMPARE(unchanged.readAll(), QByteArray("keep"));
+        }
     }
 
     void linkUpdateCancelShowsLiteralSummaryAndLiveHeading() {

@@ -1,6 +1,6 @@
 # Hyprnotes: roadmap to 1.0
 
-Updated November 7, 2026. Hyprnotes 0.5.0-1 is installed and verified locally. The app hash, 1,133 package files and private offscreen app/companion smoke passed. Real-profile upgrade preservation and Settings UI consent were not tested. Public release entries and signed assets remain pending; see [testing.md](testing.md) for scope and limits.
+Updated November 12, 2026. Hyprnotes 0.5.0-1 is installed and verified locally. Its app hash, all 1,133 package files and private offscreen app/companion smoke passed. The 0.5.0 commit is on `main` and tag `v0.5.0` is pushed; the GitHub release entry and signed assets remain pending. Real-profile upgrade preservation and Settings UI consent were not tested; see [testing.md](testing.md) for scope and limits.
 
 ## What 1.0 should mean
 
@@ -19,6 +19,7 @@ Core-app reliability takes priority whenever it conflicts with MCP work. UI cons
 | 0.3.0: core experience | Resolve the five bounded UI audit findings and verify the changed workflows. | Complete in source and local installation. Git tag is pushed; GitHub release entry and signed assets remain pending. |
 | 0.4: reliable notes and MCP reading | Improve save/reopen, recovery and external-change workflows; provide assistant search and read access. | Scoped functional acceptance and app-backed MCP integration passed. Git tag is pushed; GitHub release entry and signed assets remain pending. |
 | 0.5.0: faster workflows and MCP editing | Improve capture, search and navigation; provide consent-gated assistant create, append and update operations. | Installed package and scoped functional acceptance are verified locally. Public release entries and signed assets remain pending. |
+| 0.6: core reliability | Make first-run setup, save/recovery failures and upgrades clearer and safer. | Scoped functional checks passed, including native setup/recovery workflows and a matching-source forced-Dark probe. The local 0.6.0-1 package passed archive and private app/companion checks. Commit and publication remain pending; actual process upgrades and native host Dark-hint behavior remain unverified. |
 | 0.9: beta | Someone else can install, connect and use the app without a walkthrough from us. | Feedback is triaged, release blockers are fixed, and remaining limitations are documented. |
 | 1.0: stable release | A supported, documented release with a repeatable upgrade path. | The release checklist below is met and the package is published through the documented release process. |
 
@@ -130,6 +131,14 @@ Fix awkward steps found in those workflows: search and filter behavior, focus, k
 
 Keep existing plugins working. New plugin APIs, attachments, built-in AI chat, collaboration, custom sync, remote MCP hosting and additional desktop platforms are later ideas, not 1.0 requirements.
 
+## 0.6: core reliability
+
+Setup now rejects a notes path that names a file or sits beneath one, and keeps the dialog open for correction. Close, Escape and empty input validate the default folder too. Relative choices are saved as absolute paths so reopening the app keeps the same library. A themed bordered panel groups the form and its action footer, including when the window is tiled across a large screen. Large-text errors wrap and remain reachable by scrolling. Full folder paths are available through tooltips and accessibility descriptions, and the Organizer navigation width follows text scaling. New directories and ordinary Close-to-default behaviour remain supported.
+
+If a missing note cannot be restored, the app explains that its draft remains in recovery. The failure leaves the draft and any blocking file untouched. Compatibility tests load archived 0.5 settings and assistant grants, preserve note bytes and view state, and verify that revoking access survives restart.
+
+The pinned November 8 candidate passed scoped native setup, persistence, recovery and save/conflict checks. The depth follow-up passed native Light setup, large-text navigation and save/reopen checks. A separate matching-source Wayland probe passed forced-Dark rendering at 14 and 32 px; native host Dark-hint behavior was not verified. Scoped automated checks pass, completing the bounded functional work. An actual old-process-to-new-process upgrade remains unverified. See [testing.md](testing.md) for the executed checks and their limits. The local 0.6.0-1 package passed 54 archive checks and a private app/companion smoke. System installation, the GitHub release entry and signed package assets remain pending. This milestone adds no MCP methods or new frameworks.
+
 ## Beta and the 1.0 checklist
 
 Freeze new features at 0.9. Improve first-run setup, onboarding, useful error messages and the installation/upgrade instructions. Ask a few people to install the supported Arch/Hyprland package and use ordinary note-taking workflows without our help. Include users who do not enable MCP, and ask those who do to try the documented assistant connection. Use a short feedback period; extend it for unresolved blockers, not for an arbitrary test-duration target.
@@ -158,6 +167,7 @@ The starting board is:
 | Complete | 0.4 scoped functional acceptance | Recovery, saved and draft reads, paginated search, revocation, closed-file indexing and changed Settings workflows passed their scoped checks. The final Wayland focus retest passed on November 1. |
 | Verified locally | 0.4.0 release | Package and functional checks are recorded above. Its Git tag is pushed; GitHub release entry and signed assets remain pending. |
 | Verified locally | 0.5.0 package and assistant editing | Installed app and companion passed private offscreen smoke; host-side package integrity reports 1,133 files, 0 altered. Public release entries and signed assets remain pending. See [testing.md](testing.md) for coverage and limits. |
+| Functionally verified | 0.6 core reliability | Scoped automated and native checks pass, with the documented probe and upgrade limits. Local package preparation and scoped checks are complete; system installation and public package publication remain pending. |
 
 The 0.4 package validation and app-backed MCP integration check are complete, and the project owner verified an installed 0.4 build. Repeat checks when a release change could affect them; there is no reason to rerun cleared campaigns without a change. A reproducible data-loss or access-boundary failure blocks release.
 

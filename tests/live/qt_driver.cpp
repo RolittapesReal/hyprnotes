@@ -306,7 +306,7 @@ int main(int argc, char **argv) {
     AppController controller(options);
     controller.setTrayUsableOverride(true);
     controller.start(hn::platform::Action::Background);
-    controller.beginInteractive();
+    if (!controller.beginInteractive()) return 2;
     SignalBridge signalBridge;
     QObject::connect(&signalBridge, &SignalBridge::quitSignal, &controller, [&controller](int) { controller.requestQuit(); });
     QObject::connect(&controller, &AppController::exitRequested, &app, &QCoreApplication::quit);

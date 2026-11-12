@@ -178,7 +178,7 @@ public:
     const hn::platform::SessionState &sessionState() const { return m_session; }
     void stickyGeometryChanged(const QString &rel);
     void bindShortcuts(QWidget *host, std::function<NoteSession *()> current);
-    void beginInteractive();                       // first-run choice, session restore, recovery offer (once)
+    bool beginInteractive();                       // first-run choice, session restore, recovery offer (once)
 
 signals:
     void exitRequested();

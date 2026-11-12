@@ -1,6 +1,6 @@
 # MCP companion packaging interface
 
-This describes the 0.4 companion package and the 0.5 interface. The installed 0.5.0-1 package passed host-side integrity verification and a private offscreen smoke listing all seven tools and exercising representative reads and writes. The smoke used persisted grant fixtures, not the Settings consent UI, and did not test real-profile upgrade preservation. Public release entries and signed assets remain pending; see [testing and validation](../docs/testing.md) for scope and limits.
+This describes the 0.4 companion package and the 0.5 interface. Version 0.6.0 leaves the seven-tool MCP interface unchanged. The installed package remains 0.5.0-1; 0.6.0 source and a verified local package are ready, while the GitHub release entry and signed package assets remain pending. See [testing and validation](../docs/testing.md) for current scope and limits.
 
 The package installs the companion under `/usr/lib/hyprnotes/mcp`:
 

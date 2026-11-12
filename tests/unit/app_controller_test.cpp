@@ -407,6 +407,139 @@ private slots:
         QVERIFY(cfg.settings().trayEnabled);                  // tray defaults to enabled (desktop design 4)
     }
 
+    void first_run_file_default_after_close_is_rejected_and_retryable() {
+        QTemporaryDir d;
+        QVERIFY(d.isValid());
+        const bool hadHome = qEnvironmentVariableIsSet("HOME");
+        const QByteArray oldHome = qgetenv("HOME");
+        const bool hadData = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const QByteArray oldData = qgetenv("XDG_DATA_HOME");
+        const bool hadNotes = qEnvironmentVariableIsSet("HN_NOTES_DIR");
+        const QByteArray oldNotes = qgetenv("HN_NOTES_DIR");
+        const auto restoreEnv = qScopeGuard([&] {
+            if (hadHome) qputenv("HOME", oldHome); else qunsetenv("HOME");
+            if (hadData) qputenv("XDG_DATA_HOME", oldData); else qunsetenv("XDG_DATA_HOME");
+            if (hadNotes) qputenv("HN_NOTES_DIR", oldNotes); else qunsetenv("HN_NOTES_DIR");
+        });
+        const QString home = d.filePath("home");
+        QVERIFY(QDir().mkpath(home + "/Notes"));
+        qputenv("HOME", home.toUtf8());
+        qputenv("XDG_DATA_HOME", d.filePath("xdg-data").toUtf8());
+        qunsetenv("HN_NOTES_DIR");
+        QCOMPARE(QDir::homePath(), home);
+        const QString defaultFile = home + "/Notes/Hyprnotes";
+        QFile file(defaultFile);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("keep"), qint64(4));
+        file.close();
+
+        ControllerOptions o;
+        o.stateDir = d.filePath("s"); o.cacheDir = d.filePath("c"); o.configPath = d.filePath("cfg/config.json");
+        o.modsDir = d.filePath("m"); o.useTray = false; o.useHyprland = false;
+        QString nextChoice;
+        o.chooseNotesFolder = [&](const QString &) { return nextChoice; }; // empty models Close/default
+        AppController c(o);
+        const QString originalRoot = c.notesRoot();
+        QSignalSpy errors(&c, &AppController::errorOccurred);
+
+        QVERIFY(!c.handleAction(Action::ShowOrganizer));
+
+        QVERIFY(!errors.isEmpty());
+        QVERIFY(errors.constFirst().constFirst().toString().contains("directory", Qt::CaseInsensitive));
+        QCOMPARE(c.notesRoot(), originalRoot);
+        QVERIFY(!QFile::exists(o.configPath));
+        QFile unchanged(defaultFile);
+        QVERIFY(unchanged.open(QIODevice::ReadOnly));
+        QCOMPARE(unchanged.readAll(), QByteArray("keep"));
+
+        nextChoice = d.filePath("new-notes");
+        QVERIFY(c.handleAction(Action::ShowOrganizer));
+        QCOMPARE(c.notesRoot(), nextChoice);
+        hn::theme::Config cfg(o.configPath);
+        QCOMPARE(cfg.settings().notesFolder, nextChoice);
+    }
+
+    void first_run_relative_folder_persists_absolute_path_for_restart() {
+        QTemporaryDir d;
+        QVERIFY(d.isValid());
+        const QString oldCurrentPath = QDir::currentPath();
+        const bool hadHome = qEnvironmentVariableIsSet("HOME");
+        const QByteArray oldHome = qgetenv("HOME");
+        const bool hadData = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+        const QByteArray oldData = qgetenv("XDG_DATA_HOME");
+        const bool hadNotes = qEnvironmentVariableIsSet("HN_NOTES_DIR");
+        const QByteArray oldNotes = qgetenv("HN_NOTES_DIR");
+        const auto restoreEnv = qScopeGuard([&] {
+            QDir::setCurrent(oldCurrentPath);
+            if (hadHome) qputenv("HOME", oldHome); else qunsetenv("HOME");
+            if (hadData) qputenv("XDG_DATA_HOME", oldData); else qunsetenv("XDG_DATA_HOME");
+            if (hadNotes) qputenv("HN_NOTES_DIR", oldNotes); else qunsetenv("HN_NOTES_DIR");
+        });
+        qputenv("HOME", d.filePath("home").toUtf8());
+        qputenv("XDG_DATA_HOME", d.filePath("xdg-data").toUtf8());
+        qunsetenv("HN_NOTES_DIR");
+        const QString working = d.filePath("working");
+        QVERIFY(QDir().mkpath(working));
+        QVERIFY(QDir::setCurrent(working));
+        const QString relative = QFileInfo(d.path()).fileName() + "-relative-notes";
+        const QString absolute = QFileInfo(relative).absoluteFilePath();
+        ControllerOptions o;
+        o.stateDir = d.filePath("s"); o.cacheDir = d.filePath("c"); o.configPath = d.filePath("cfg/config.json");
+        o.modsDir = d.filePath("m"); o.useTray = false; o.useHyprland = false;
+        int prompts = 0;
+        o.chooseNotesFolder = [&](const QString &) { ++prompts; return relative; };
+
+        AppController first(o);
+        QVERIFY(first.handleAction(Action::ShowOrganizer));
+        QCOMPARE(first.notesRoot(), absolute);
+        QCOMPARE(prompts, 1);
+        hn::theme::Config saved(o.configPath);
+        QCOMPARE(saved.settings().notesFolder, absolute);
+
+        AppController restarted(o);
+        QCOMPARE(restarted.notesRoot(), absolute);
+        QCOMPARE(restarted.settings().notesFolder, absolute);
+        QCOMPARE(prompts, 1);
+    }
+
+    void first_run_rejects_file_as_notes_folder() {
+        for (Action action : {Action::ShowOrganizer, Action::NewNote}) for (bool nested : {false, true}) {
+            QTemporaryDir d;
+            ControllerOptions o;
+            o.stateDir = d.filePath("s"); o.cacheDir = d.filePath("c"); o.configPath = d.filePath("cfg/config.json");
+            o.modsDir = d.filePath("m"); o.useTray = false; o.useHyprland = false;
+            const QString filePath = d.filePath("not-a-folder");
+            const QString chosen = nested ? filePath + "/child-notes" : filePath;
+            QFile file(filePath);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("keep"), qint64(4));
+            file.close();
+            QString nextChoice = chosen;
+            o.chooseNotesFolder = [&](const QString &) { return nextChoice; };
+            AppController c(o);
+            const QString originalRoot = c.notesRoot();
+            QSignalSpy errors(&c, &AppController::errorOccurred);
+
+            QVERIFY(!c.handleAction(action));
+
+            QVERIFY2(!errors.isEmpty(), "the invalid folder choice must explain how to recover");
+            QVERIFY(errors.constFirst().constFirst().toString().contains("directory", Qt::CaseInsensitive));
+            QCOMPARE(c.notesRoot(), originalRoot);
+            QVERIFY(!QFile::exists(o.configPath));
+            QFile unchanged(filePath);
+            QVERIFY(unchanged.open(QIODevice::ReadOnly));
+            QCOMPARE(unchanged.readAll(), QByteArray("keep"));
+
+            if (action == Action::ShowOrganizer) {
+                nextChoice = d.filePath("new-notes");
+                QVERIFY(c.handleAction(Action::ShowOrganizer));
+                QCOMPARE(c.notesRoot(), nextChoice);
+                hn::theme::Config cfg(o.configPath);
+                QCOMPARE(cfg.settings().notesFolder, nextChoice);
+            }
+        }
+    }
+
     void crash_recovery_offer() {
         Lib l; l.write("r.md", "old\n"); l.write("d.md", "keep\n");
         {

@@ -25,7 +25,7 @@ Choose the method that fits what you have. Each installs the same pacman package
 
 ### 1. A release package
 
-The installed package is 0.5.0-1. Host-side package integrity verification passed. Public release entries and signed package assets are still pending.
+The installed package remains 0.5.0-1. Version 0.6.0 source and a local package have been verified, but signed package files are not available from its releases page yet. Use the source build below until a release page provides signed files.
 
 Use this route once the release page provides the signed package files listed below.
 
@@ -41,14 +41,14 @@ Use this route once the release page provides the signed package files listed be
 3. Verify the package against the signature. You should see `Good signature` and the same fingerprint:
 
    ```sh
-   gpg --verify hyprnotes-0.5.0-1-x86_64.pkg.tar.zst.sig hyprnotes-0.5.0-1-x86_64.pkg.tar.zst
+   gpg --verify hyprnotes-0.6.0-1-x86_64.pkg.tar.zst.sig hyprnotes-0.6.0-1-x86_64.pkg.tar.zst
    ```
 
    gpg may also warn that the key is not certified with a trusted signature. That is normal for a key you haven't signed yourself; the fingerprint match is the check that counts.
 4. Install it. pacman shows what it will do and asks before it continues:
 
    ```sh
-   sudo pacman -U hyprnotes-0.4.0-1-x86_64.pkg.tar.zst
+   sudo pacman -U hyprnotes-0.6.0-1-x86_64.pkg.tar.zst
    ```
 
 ### 2. The bootstrap script
@@ -58,8 +58,10 @@ Use this route once the release page provides the signed package files listed be
 ```sh
 git clone https://github.com/RolittapesReal/hyprnotes.git
 cd hyprnotes
-HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.5.0 bash packaging/bootstrap/install.sh
+HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.6.0 bash packaging/bootstrap/install.sh
 ```
+
+This is the expected URL once the 0.6.0 release is published; it does not resolve to a published release yet.
 
 The script has the release signing key's fingerprint built in (`1B42F4BE4E8C0722BE5D6EBD40A7D03B60FA39B5`). It downloads from the matching release page.
 
@@ -77,7 +79,7 @@ Exit codes: 2 for a setup problem, 3 for a download or metadata problem, 4 for a
 
 ### 3. Build the package yourself
 
-Build from a fresh clone to package the current source checkout. The installed 0.5.0-1 package passed host-side integrity verification; public release entries and signed assets remain pending.
+Build from a fresh clone to package the current source checkout. The installed package remains 0.5.0-1; the current source release is 0.6.0.
 
 ```sh
 git clone https://github.com/RolittapesReal/hyprnotes.git

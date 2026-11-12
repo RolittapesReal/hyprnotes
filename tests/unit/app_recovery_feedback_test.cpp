@@ -1,5 +1,6 @@
 #include "app_test_util.h"
 #include "note_session.h"
+#include "hn/core/recovery_store.h"
 #include <QCoreApplication>
 #include <QFontMetrics>
 #include <QLabel>
@@ -138,6 +139,42 @@ private slots:
         QVERIFY(notice->text().contains(rel));
         QVERIFY(notice->text().contains("draft"));
         QVERIFY(notice->text().contains("recovery"));
+    }
+
+    void missingOriginalRestoreFailureKeepsDraftAndExplainsRecovery() {
+        Lib lib;
+        const QString rel = QStringLiteral("blocked/note.md");
+        const QByteArray blocker = "leave this file untouched\n";
+        const QByteArray localDraft = "recovered local draft\n";
+        lib.write("blocked", blocker);
+        hn::core::RecoveryStore recovery(lib.state + "/recovery");
+        QString recoveryError;
+        QVERIFY(recovery.writePending(QDir::cleanPath(lib.notes), rel, localDraft, nullptr, 0, &recoveryError));
+
+        auto options = lib.opts();
+        options.recoveryPrompt = [](const QList<hn::core::RecoveryEntry> &) {
+            return RecoveryChoice::Restore;
+        };
+        AppController controller(options);
+        QSignalSpy errors(&controller, &AppController::errorOccurred);
+        QVERIFY(controller.handleAction(Action::ShowOrganizer));
+
+        QCOMPARE(errors.size(), 1);
+        QVERIFY(errors.constFirst().constFirst().toString().contains(rel));
+        QVERIFY(errors.constFirst().constFirst().toString().contains("recovery", Qt::CaseInsensitive));
+        QCOMPARE(lib.read("blocked"), blocker);
+        QCOMPARE(lib.read(rel), QByteArray("<missing>"));
+        QVERIFY(!controller.session(rel));
+        const auto drafts = controller.repo().recoverableDrafts();
+        QCOMPARE(drafts.size(), 1);
+        QCOMPARE(drafts.first().relPath, rel);
+        QCOMPARE(drafts.first().local, localDraft);
+
+        auto *notice = controller.organizer()->findChild<QLabel *>("hnRecoveryNotice");
+        QVERIFY(notice);
+        QVERIFY(notice->isVisibleTo(controller.organizer()));
+        QVERIFY(notice->text().contains(rel));
+        QVERIFY(notice->text().contains("recovery", Qt::CaseInsensitive));
     }
 };
 

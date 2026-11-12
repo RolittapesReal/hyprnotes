@@ -505,9 +505,9 @@ bool AppController::handleAction(Action a) {
     if (m_quitting) return false;
     switch (a) {
     case Action::Background: return true;   // never hides windows the user is using
-    case Action::ShowOrganizer: beginInteractive(); showOrganizer(true); return true;
+    case Action::ShowOrganizer: if (!beginInteractive()) return false; showOrganizer(true); return true;
     case Action::NewNote: {
-        beginInteractive();
+        if (!beginInteractive()) return false;
         const QString rel = newNote();
         if (m_recoveryFailureCount > 0) {
             if (rel.isEmpty()) showOrganizer(true);
@@ -520,19 +520,22 @@ bool AppController::handleAction(Action a) {
     return false;
 }
 
-void AppController::beginInteractive() {
+bool AppController::beginInteractive() {
     if (m_firstRun) {
-        m_firstRun = false;
         const QString suggested = paths::defaultNotesDir();
         const QString chosen = m_opt.chooseNotesFolder ? m_opt.chooseNotesFolder(suggested) : runFirstRunDialog(suggested);
+        const QString folder = chosen.trimmed().isEmpty() ? suggested : QDir::cleanPath(QFileInfo(chosen.trimmed()).absoluteFilePath());
+        if (const QString error = firstRunFolderError(folder); !error.isEmpty()) { emit errorOccurred(error); return false; }
+        m_firstRun = false;
         Settings s = m_settings;
-        s.notesFolder = chosen.isEmpty() ? suggested : chosen;
+        s.notesFolder = folder;
         applySettings(s, prefs());   // persists config.json: first run is over
     }
     restoreSessionOnce();
     offerRecovery();
     if (const int n = m_plugins->legacyModsAwaitingApproval(); n > 0)
         QTimer::singleShot(0, this, [this, n] { announce(tr("%n mod(s) from your old mods list now need approval under Settings > Plugins.", "", n)); });
+    return true;
 }
 
 // ---------------------------------------------------------------- theme / settings
@@ -1280,8 +1283,17 @@ void AppController::offerRecovery() {
         }
         const QString abs = m_repo->absolutePath(e.relPath);
         if (!abs.isEmpty() && !QFile::exists(abs)) {
-            QDir().mkpath(QFileInfo(abs).absolutePath());
-            hn::core::atomicWrite(abs, e.local, nullptr);
+            QString err;
+            bool restored = QDir().mkpath(QFileInfo(abs).absolutePath());
+            if (!restored) err = tr("could not create the parent directory");
+            else restored = hn::core::atomicWrite(abs, e.local, &err);
+            if (!restored) {
+                if (err.isEmpty()) err = tr("could not write the recovered note");
+                const QString message = tr("Could not restore %1: %2. The local draft remains in recovery.").arg(e.relPath, err);
+                recordRecoveryFailure(message);
+                emit errorOccurred(message);
+                continue;
+            }
         }
         NoteSession *s = session(e.relPath);
         if (!s) s = openSticky(e.relPath, false);

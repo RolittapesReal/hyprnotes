@@ -248,7 +248,7 @@ OrganizerWindow::OrganizerWindow(AppController *c) : QWidget(nullptr, Qt::Window
     auto *sl = new QVBoxLayout(searchRow);
     sl->setContentsMargins(16, 16, 16, 0);
     m_search = new QLineEdit(searchRow);
-    m_search->setPlaceholderText(tr("Search notes"));
+    m_search->setPlaceholderText(tr("Search"));
     m_search->setTextMargins(24, 0, 24, 0);   // room for the painted search icon and the clear button
     m_searchIcon = new QLabel(m_search);
     m_searchIcon->setGeometry(8, 8, 16, 16);
@@ -454,7 +454,7 @@ void OrganizerWindow::allocateColumns(int dockWidth) {
         const int side = qBound(160, available - 32 - 280, 304);
         m_railCol->setFixedWidth(side); m_listCol->setFixedWidth(side);
     } else {
-        const int rail = qBound(160, available - 280 - 254, 184);
+        const int rail = qBound(160, available - 280 - 254, qMax(160, ui::chromePx(184)));
         m_railCol->setFixedWidth(rail);
         m_listCol->setFixedWidth(qBound(192, available - rail - 280, 304));
     }
@@ -590,12 +590,8 @@ void OrganizerWindow::restyle() {
         .arg(t.text.name(), t.border.name(), t.accent.name()));
     m_newBtn->setStyleSheet(ui::accentButtonStyle());
     m_newBtn->setIcon(ui::icon("plus", t.accentText, 16));
-    {   // The rail is a fixed 184px: at large text sizes drop the label (icon + tooltip) rather than clip it.
-        QFont bold = font(); bold.setBold(true); bold.setPixelSize(t.baseSize);
-        const bool fits = QFontMetrics(bold).horizontalAdvance(tr("New note")) + 16 + 8 + 32 <= 184 - 32;
-        m_newBtn->setText(fits ? tr("New note") : QString());
-        m_newBtn->setAccessibleName(tr("New note"));
-    }
+    m_newBtn->setText(tr("New note"));
+    m_newBtn->setAccessibleName(tr("New note"));
     m_searchIcon->setPixmap(ui::icon("search", t.muted).pixmap(QSize(16, 16), devicePixelRatioF()));
     for (auto *w : findChildren<QWidget *>("hnBrand")) w->setStyleSheet(QString("QWidget#hnBrand { border-bottom: 1px solid %1; }").arg(t.border.name()));
     for (auto *w : findChildren<QWidget *>("hnHeadLine")) w->setStyleSheet(QString("QWidget#hnHeadLine { border-bottom: 1px solid %1; }").arg(t.border.name()));

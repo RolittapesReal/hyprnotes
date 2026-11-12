@@ -26,6 +26,7 @@ class PluginsPage;
 
 // Returns the chosen folder, or empty on dismissal; the controller then persists the suggested default.
 QString runFirstRunDialog(const QString &suggested);
+QString firstRunFolderError(const QString &path);
 
 // Live-applying settings: every change is validated, saved atomically and applied through the controller.
 class SettingsDialog : public QDialog {

@@ -112,6 +112,70 @@ private slots:
         QVERIFY(sticky->rect().contains(inWidget(sticky->status(), sticky)));
         if (!output.isEmpty()) QVERIFY(sticky->grab().save(output + "/sticky-260-" + suffix));
     }
+    void compactOrganizerNavigationKeepsFullNamesAvailableAtLargeText() {
+        Lib lib; lib.write("a.md", "# Alpha\n");
+        AppController controller(lib.opts()); controller.showOrganizer();
+        auto *organizer = controller.organizer();
+        organizer->resize(720, 520);
+        auto settings = controller.settings(); settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs());
+        QCoreApplication::processEvents();
+        QCOMPARE(organizer->size(), QSize(720, 520));
+
+        auto *rail = organizer->findChild<QWidget *>("hnRailColumn"); QVERIFY(rail);
+        auto *toggle = organizer->findChild<ui::IconButton *>("hnRailToggle"); QVERIFY(toggle);
+        QVERIFY(toggle->isVisible());
+        toggle->click(); // expose the compact rail before checking its contents
+        QCoreApplication::processEvents();
+        auto *brand = organizer->findChild<QLabel *>("hnBrandName"); QVERIFY(brand);
+        QPushButton *newNote = nullptr;
+        for (auto *candidate : rail->findChildren<QPushButton *>())
+            if (candidate->accessibleName() == QStringLiteral("New note")) newNote = candidate;
+        QVERIFY(newNote);
+        QCOMPARE(newNote->text(), QStringLiteral("New note"));
+        QVERIFY(newNote->fontMetrics().horizontalAdvance(newNote->text()) + newNote->iconSize().width() + 40 <= newNote->width());
+        const QString fullBrand = QStringLiteral("HYPRNOTES");
+        QVERIFY2(brand->fontMetrics().horizontalAdvance(fullBrand) <= brand->width() ||
+                 (!brand->isVisible() && brand->accessibleName() == fullBrand && brand->toolTip() == fullBrand),
+                 "the brand name must fit or remain available as an accessible compact label");
+
+        QModelIndex allNotes;
+        for (int row = 0; row < organizer->rail()->model()->rowCount(); ++row) {
+            const auto index = organizer->rail()->model()->index(row, 0);
+            if (index.data(Qt::DisplayRole).toString() == QStringLiteral("All notes")) { allNotes = index; break; }
+        }
+        QVERIFY(allNotes.isValid());
+        QCOMPARE(allNotes.data(Qt::AccessibleTextRole).toString(), QStringLiteral("All notes"));
+        QCOMPARE(allNotes.data(Qt::ToolTipRole).toString(), QStringLiteral("All notes"));
+        const QFont railFont = ui::chromeFont(13, QFont::DemiBold);
+        const int countWidth = QFontMetrics(ui::chromeFont(12)).horizontalAdvance(QStringLiteral("1"));
+        const int labelSpace = organizer->rail()->viewport()->width() - 32 - ui::chromePx(16) - 10 - countWidth - 8;
+        QVERIFY2(QFontMetrics(railFont).horizontalAdvance(QStringLiteral("All notes")) <= labelSpace,
+                 "the compact rail must leave enough draw space for the full All notes label");
+        const auto screenshotDir = qEnvironmentVariable("HN_SCREENSHOT_DIR");
+        if (!screenshotDir.isEmpty()) QVERIFY(organizer->grab().save(screenshotDir + "/organizer-navigation-compact-32.png"));
+
+        organizer->resize(1920, 520);
+        QCoreApplication::processEvents();
+        QVERIFY(organizer->rail()->viewport()->width() >= 184);
+        QVERIFY2(brand->fontMetrics().horizontalAdvance(fullBrand) <= brand->width() ||
+                 (!brand->isVisible() && brand->accessibleName() == fullBrand && brand->toolTip() == fullBrand),
+                 "the wide organizer must fit or disclose the full brand name");
+        const int wideLabelSpace = organizer->rail()->viewport()->width() - 32 - ui::chromePx(16) - 10 - countWidth - 8;
+        QVERIFY2(QFontMetrics(railFont).horizontalAdvance(QStringLiteral("All notes")) <= wideLabelSpace,
+                 "the wide organizer must leave enough draw space for the full All notes label");
+        QCOMPARE(newNote->text(), QStringLiteral("New note"));
+        auto *search = organizer->searchEdit();
+        const QMargins textMargins = search->textMargins();
+        QVERIFY2(search->fontMetrics().horizontalAdvance(search->placeholderText()) + textMargins.left() + textMargins.right() + 16 <= search->width(),
+                 "The search hint must fit at large text sizes");
+        if (!screenshotDir.isEmpty()) QVERIFY(organizer->grab().save(screenshotDir + "/organizer-navigation-wide-32.png"));
+        settings.fontSize = 8;
+        controller.applySettings(settings, controller.prefs());
+        QCoreApplication::processEvents();
+        QCOMPARE(rail->width(), 160);
+        QVERIFY(organizer->rect().contains(inWidget(rail, organizer)));
+    }
     void stickyLargeTextKeepsHeaderActionsAndIdentityReachable() {
         Lib lib; lib.write("a.md", "# A descriptive note title\n\nBody\n");
         AppController controller(lib.opts()); controller.openSticky("a.md");

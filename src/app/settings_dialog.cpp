@@ -12,6 +12,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMessageBox>
+#include <QGraphicsDropShadowEffect>
 #include <QComboBox>
 #include <QDir>
 #include <QFileInfo>
@@ -26,6 +27,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QPainter>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScreen>
@@ -47,6 +49,39 @@ namespace hn::app {
 
 namespace {
 class FirstRunDialog : public QDialog {
+public:
+    std::function<bool()> rejectGuard;
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        QDialog::paintEvent(event);
+        const auto &theme = ui::theme();
+        QColor glow = theme.surface;
+        glow.setAlpha(70);
+        QLinearGradient gradient(rect().topLeft(), rect().bottomRight());
+        gradient.setColorAt(0, glow);
+        glow.setAlpha(0);
+        gradient.setColorAt(1, glow);
+        QPainter painter(this);
+        painter.fillRect(rect(), theme.bg);
+        painter.fillRect(rect(), gradient);
+    }
+public slots:
+    void reject() override {
+        if (rejectGuard && rejectGuard()) return;
+        QDialog::reject();
+    }
+};
+
+class FirstRunError : public QLabel {
+public:
+    using QLabel::QLabel;
+protected:
+    bool event(QEvent *event) override {
+        const bool handled = QLabel::event(event);
+        if (event->type() == QEvent::Resize || event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+            setMinimumHeight(qMax(0, heightForWidth(width())));
+        return handled;
+    }
 };
 
 QLabel *section(const QString &t, QWidget *p) {
@@ -80,6 +115,15 @@ QWidget *scrollPage(QWidget *content) {
 }
 } // namespace
 
+QString firstRunFolderError(const QString &path) {
+    if (path.trimmed().isEmpty()) return {};
+    QFileInfo candidate(QFileInfo(path.trimmed()).absoluteFilePath());
+    while (!candidate.exists() && candidate.absolutePath() != candidate.filePath())
+        candidate.setFile(candidate.absolutePath());
+    return candidate.exists() && !candidate.isDir()
+        ? QObject::tr("Choose a directory for your notes. Existing files cannot be used as folders.") : QString();
+}
+
 QString runFirstRunDialog(const QString &suggested) {
     FirstRunDialog d;
     d.setObjectName("hnFirstRunDialog");
@@ -87,48 +131,97 @@ QString runFirstRunDialog(const QString &suggested) {
     d.setWindowIcon(ui::appIcon());
     // A tiling compositor may stretch the dialog to a whole screen: keep the content in a centered column.
     auto *outer = new QHBoxLayout(&d);
-    outer->setContentsMargins(0, 0, 0, 0);
     auto *card = new QWidget(&d);
+    card->setObjectName("hnFirstRunPanel");
     card->setMaximumWidth(600);
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    auto *shadow = new QGraphicsDropShadowEffect(card);
+    shadow->setBlurRadius(32);
+    shadow->setOffset(0, 8);
+    card->setGraphicsEffect(shadow);
+    outer->setContentsMargins(16, 16, 16, 16);
     outer->addStretch(1);
-    outer->addWidget(card, 100);
+    outer->addWidget(card, 100, Qt::AlignVCenter);
     outer->addStretch(1);
     auto *cardLayout = new QVBoxLayout(card);
-    cardLayout->setContentsMargins(32, 24, 32, 24);
+    cardLayout->setContentsMargins(24, 24, 24, 24);
     cardLayout->setSpacing(8);
+    const auto restylePanel = [card, shadow, &d] {
+        const auto &theme = ui::theme();
+        QColor shadowColor = theme.dark ? theme.bg.darker(200) : theme.text;
+        shadowColor.setAlpha(theme.dark ? 160 : 42);
+        shadow->setColor(shadowColor);
+        card->setStyleSheet(QString("#hnFirstRunPanel { background-color: %1; border: 1px solid %2; border-radius: %3px; }"
+                                    "#hnFirstRunContent, #hnFirstRunScroll, #hnFirstRunViewport, #hnFirstRunActions { background: %1; }")
+            .arg(theme.surface.name(), theme.border.name())
+            .arg(theme.radius));
+        d.update();
+    };
+    restylePanel();
+    QObject::connect(ui::themeNotifier(), &ui::ThemeNotifier::changed, &d, restylePanel);
     auto *scroll = new QScrollArea(card);
+    scroll->setObjectName("hnFirstRunScroll");
+    scroll->viewport()->setObjectName("hnFirstRunViewport");
     scroll->setAccessibleName(QObject::tr("Notes folder setup"));
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *content = new QWidget;
+    content->setObjectName("hnFirstRunContent");
     auto *l = new QVBoxLayout(content);
     l->setContentsMargins(0, 0, 0, 0);
     l->setSpacing(8);
+    l->setAlignment(Qt::AlignTop);
     auto *h = new QLabel(QObject::tr("Where should your notes live?"), content);
     h->setProperty("hnRole", "heading");
     h->setWordWrap(true);
-    const auto restyle = [h] {
-        h->setStyleSheet(QString("border-left: 4px solid %1; padding-left: 16px;").arg(ui::theme().accent.name()));
-    };
-    restyle();
-    QObject::connect(ui::themeNotifier(), &ui::ThemeNotifier::changed, &d, restyle);
     l->addWidget(h);
     l->addWidget(hint(QObject::tr("Notes are plain Markdown files in a folder you control, so any sync tool or Git can manage them."), content));
     l->addSpacing(16);
+    auto *folderLabel = new QLabel(QObject::tr("Notes folder"), content);
+    folderLabel->setProperty("hnRole", "section");
+    l->addWidget(folderLabel);
     auto *row = new QHBoxLayout;
     auto *edit = new QLineEdit(suggested, content);
+    folderLabel->setBuddy(edit);
     edit->setAccessibleName(QObject::tr("Notes folder"));
     edit->setMinimumWidth(0);
+    const auto updateFolderPathDescription = [edit](const QString &path) {
+        edit->setToolTip("<qt>" + path.toHtmlEscaped() + "</qt>");
+        edit->setAccessibleDescription(path);
+    };
+    updateFolderPathDescription(edit->text());
+    QObject::connect(edit, &QLineEdit::textChanged, &d, updateFolderPathDescription);
     auto *browse = new QPushButton(QObject::tr("Browse…"), content);
     row->addWidget(edit, 1);
     row->addWidget(browse);
     l->addLayout(row);
+    auto *folderError = new FirstRunError(content);
+    folderError->setTextFormat(Qt::PlainText);
+    folderError->setWordWrap(true);
+    folderError->setObjectName("hnFirstRunFolderError");
+    folderError->setProperty("hnRole", "danger");
+    auto errorPolicy = folderError->sizePolicy();
+    errorPolicy.setHorizontalPolicy(QSizePolicy::Ignored);
+    folderError->setSizePolicy(errorPolicy);
+    folderError->hide();
+    l->addWidget(folderError);
+    const auto showFolderError = [&](const QString &path) {
+        const QString error = firstRunFolderError(path);
+        if (error.isEmpty()) { folderError->hide(); return false; }
+        folderError->setText(error);
+        folderError->show();
+        edit->setFocus();
+        edit->selectAll();
+        return true;
+    };
+    d.rejectGuard = [&] { return showFolderError(suggested); };
     l->addSpacing(16);
     l->addWidget(hint(QObject::tr("Closing this dialog uses the default notes folder."), content));
     scroll->setWidget(content);
     cardLayout->addWidget(scroll, 1);
     auto *box = new ui::ActionRow(card);
+    box->setObjectName("hnFirstRunActions");
     auto *close = new ui::WrappingButton(QObject::tr("Close"), card);
     close->setObjectName("hnFirstRunClose");
     auto *ok = new ui::WrappingButton(QObject::tr("Use this folder"), card);
@@ -136,13 +229,26 @@ QString runFirstRunDialog(const QString &suggested) {
     box->addButton(ok);
     ok->setProperty("hnRole", "primary");
     ok->setDefault(true);
+    auto *divider = new QFrame(card);
+    divider->setFrameShape(QFrame::HLine);
+    divider->setFrameShadow(QFrame::Plain);
+    const auto restyleDivider = [divider] {
+        divider->setStyleSheet(QString("color: %1;").arg(ui::theme().border.name()));
+    };
+    restyleDivider();
+    QObject::connect(ui::themeNotifier(), &ui::ThemeNotifier::changed, &d, restyleDivider);
+    cardLayout->addWidget(divider);
     cardLayout->addWidget(box);
     QObject::connect(browse, &QPushButton::clicked, &d, [&] {
         const QString p = ui::chooseDirectory(&d, QObject::tr("Notes folder"), edit->text());
         if (!p.isEmpty()) edit->setText(p);
     });
-    QObject::connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
-    QObject::connect(close, &QPushButton::clicked, &d, &QDialog::reject);
+    QObject::connect(ok, &QPushButton::clicked, &d, [&] {
+        const QString path = edit->text().trimmed();
+        if (showFolderError(path.isEmpty() ? suggested : path)) return;
+        d.accept();
+    });
+    QObject::connect(close, &QPushButton::clicked, &d, &FirstRunDialog::reject);
     d.setMinimumWidth(480);
     return d.exec() == QDialog::Accepted && !edit->text().trimmed().isEmpty() ? edit->text().trimmed() : QString();
 }

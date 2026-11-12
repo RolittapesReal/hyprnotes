@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.6.0 — 2026-11-12
+
+- Reject notes folders that name a file or sit beneath one, including the default folder. Keep setup open for correction and save relative choices as absolute paths so the same library reopens after restart.
+- Explain failed restoration of a missing note while keeping its draft in recovery and leaving blocking files untouched.
+- Give setup a themed panel, subtle depth, readable large-text errors, scrolling and full-path tooltips.
+- Scale the Organizer rail and label new notes as “New note”; clarify the Search hint.
+
+Scoped automated and native checks passed, including a separate matching-source forced-Dark probe. Native host Dark-hint behavior and an actual old-process-to-new-process upgrade remain unverified. The local 0.6.0-1 package is verified; the installed package remains 0.5.0-1. The GitHub release entry and signed package assets remain pending. See [testing.md](docs/testing.md) for scope and limits.
+
 ## 0.5.0 — 2026-11-07
 
 - Add a separate opt-in assistant editing grant and app-owned note write facade for create, append and update operations.
