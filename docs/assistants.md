@@ -1,6 +1,6 @@
 # Assistant access
 
-Hyprnotes 0.5.0 provides read and consent-gated write access through the local `hyprnotes-mcp` stdio companion. Version 0.6.0 keeps the same seven-tool interface. The installed package remains 0.5.0-1; 0.6.0 source and a verified local package are ready, while the GitHub release entry and signed package assets remain pending. See [testing and validation](testing.md) for verification scope and limits.
+Hyprnotes provides read and consent-gated write access through the local `hyprnotes-mcp` stdio companion. The seven-tool interface introduced in 0.5 remains unchanged in 0.7. Access is optional and starts disabled. See [testing and validation](testing.md) for checked client versions and coverage limits.
 
 ## Enable and connect
 

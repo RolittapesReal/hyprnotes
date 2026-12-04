@@ -14,7 +14,7 @@ pacman --version  # prints the pacman banner
 pacman pulls in the runtime libraries for you: `qt6-base`, `qt6-svg`, `qt6-wayland`, `md4c`, `sqlite` (3.35 or newer; older versions make search report "unavailable" instead of returning nothing), `lua`, `libarchive`, `libglvnd`, `gcc-libs`, `glibc` and Node.js 20 or newer. Building the package yourself also needs `git`, `base-devel`, `cmake`, `ninja` and npm:
 
 ```sh
-sudo pacman -S --needed git base-devel cmake ninja
+sudo pacman -S --needed git base-devel cmake ninja nodejs npm
 ```
 
 A tray icon needs a desktop StatusNotifier host. Waybar provides one when its `tray` module is enabled. Hyprnotes also works without a tray host; open it from the app drawer.
@@ -25,7 +25,7 @@ Choose the method that fits what you have. Each installs the same pacman package
 
 ### 1. A release package
 
-The installed package remains 0.5.0-1. Version 0.6.0 source and a local package have been verified, but signed package files are not available from its releases page yet. Use the source build below until a release page provides signed files.
+Version 0.7.0 is a beta candidate. A local package build does not publish a release. Use the source-build route below unless the release page provides the package and signature you need.
 
 Use this route once the release page provides the signed package files listed below.
 
@@ -61,7 +61,7 @@ cd hyprnotes
 HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.6.0 bash packaging/bootstrap/install.sh
 ```
 
-This is the expected URL once the 0.6.0 release is published; it does not resolve to a published release yet.
+The URL is an example for version 0.6.0. Use it only if that release provides all the required signed files; otherwise build from source. A Git tag alone is not a downloadable package release.
 
 The script has the release signing key's fingerprint built in (`1B42F4BE4E8C0722BE5D6EBD40A7D03B60FA39B5`). It downloads from the matching release page.
 
@@ -79,7 +79,7 @@ Exit codes: 2 for a setup problem, 3 for a download or metadata problem, 4 for a
 
 ### 3. Build the package yourself
 
-Build from a fresh clone to package the current source checkout. The installed package remains 0.5.0-1; the current source release is 0.6.0.
+Build from a fresh clone to package its current source. Check the version before installing; development branches may contain beta changes.
 
 ```sh
 git clone https://github.com/RolittapesReal/hyprnotes.git

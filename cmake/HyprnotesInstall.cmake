@@ -18,7 +18,8 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/examples/plugins/ DESTINATION ${_share}/
 install(FILES ${PROJECT_SOURCE_DIR}/src/mods/include/hyprnotes/mod_api.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hyprnotes)
 
 install(FILES ${PROJECT_SOURCE_DIR}/CHANGELOG.md ${PROJECT_SOURCE_DIR}/SECURITY.md
-              ${PROJECT_SOURCE_DIR}/README.md ${PROJECT_SOURCE_DIR}/docs/install.md
+              ${PROJECT_SOURCE_DIR}/README.md ${PROJECT_SOURCE_DIR}/docs/install.md ${PROJECT_SOURCE_DIR}/docs/beta.md ${PROJECT_SOURCE_DIR}/docs/testing.md
+              ${PROJECT_SOURCE_DIR}/docs/smart-formatting.md
               ${PROJECT_SOURCE_DIR}/docs/assistants.md ${PROJECT_SOURCE_DIR}/docs/mods.md ${PROJECT_SOURCE_DIR}/docs/plugins.md ${PROJECT_SOURCE_DIR}/docs/plugin-api.md ${PROJECT_SOURCE_DIR}/docs/theme-reference.md
         DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hyprnotes)

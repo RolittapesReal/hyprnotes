@@ -19,4 +19,6 @@ assert registered == expected, f"server tools differ: {registered ^ expected}"
 assert documented == expected, f"documented tools differ: {documented ^ expected}"
 assert "${PROJECT_SOURCE_DIR}/docs/assistants.md" in install_manifest
 assert '"usr/share/doc/hyprnotes/assistants.md"' in package_check
+assert "${PROJECT_SOURCE_DIR}/docs/smart-formatting.md" in install_manifest
+assert '"usr/share/doc/hyprnotes/smart-formatting.md"' in package_check
 print("source tool list and packaged assistant docs match")

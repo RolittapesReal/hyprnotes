@@ -49,6 +49,13 @@ bool parseSize(const QJsonValue &v, QSize &out, int minW, int minH) {
 static Settings parse(const QJsonObject &o, const Settings &prev, QStringList &errs) {
     Settings s = Config::defaults();
     auto bad = [&](const char *f, const QString &why) { errs << QString("%1: %2").arg(f, why); };
+    if (const auto value = o["smartFormatting"]; !value.isUndefined()) {
+        QString error;
+        if (!value.isObject() || !smartFormattingFromJson(value.toObject(), s.smartFormatting, &error)) {
+            s.smartFormatting = prev.smartFormatting;
+            bad("smartFormatting", error.isEmpty() ? QStringLiteral("must be a valid formatting object") : error);
+        }
+    }
     if (auto v = o["theme"]; !v.isUndefined()) {
         const QString t = v.toString();
         if (v.isString() && !t.isEmpty() && !t.contains('/') && !t.contains("..")) s.theme = t;
@@ -130,12 +137,14 @@ bool Config::reload() {
 }
 
 bool Config::save(const Settings &s) {
+    if (!validateSmartFormatting(s.smartFormatting, &m_error)) return false;
     QJsonObject kb;
     for (auto it = s.keybindings.begin(); it != s.keybindings.end(); ++it) kb[it.key()] = it.value().toString(QKeySequence::PortableText);
     auto sz = [](QSize z) { return QJsonArray{z.width(), z.height()}; };
     const QJsonObject o{{"version", 1}, {"theme", s.theme}, {"colorScheme", s.colorScheme}, {"notesFolder", s.notesFolder},
                         {"trayEnabled", s.trayEnabled}, {"fontSize", s.fontSize}, {"reduceMotion", s.reduceMotion}, {"keybindings", kb},
                         {"toolbar", QJsonArray::fromStringList(s.toolbar)},
+                        {"smartFormatting", smartFormattingToJson(s.smartFormatting)},
                         {"windows", QJsonObject{{"stickySize", sz(s.stickySize)}, {"stickyMin", sz(s.stickyMin)}, {"organizerSize", sz(s.organizerSize)}, {"organizerFloating", s.organizerFloating}}}};
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QSaveFile f(m_path);

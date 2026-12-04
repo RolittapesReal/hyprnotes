@@ -1,5 +1,7 @@
 #include "app_test_util.h"
 #include "policy.h"
+#include "command_palette.h"
+#include "ui_common.h"
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLineEdit>
@@ -11,7 +13,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QScopeGuard>
+#include <QSet>
+#include <QDir>
 #include <QWindow>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QPointer>
 
 using namespace apptest;
 using hn::platform::Action;
@@ -22,6 +29,512 @@ private slots:
     void initTestCase() {
         qInfo() << "Qt platform:" << QGuiApplication::platformName();
         QCOMPARE(QGuiApplication::platformName(), qEnvironmentVariable("QT_QPA_PLATFORM"));
+    }
+    void findReplaceActionsAreRegisteredTogether() {
+        const auto &actions = hn::app::ui::actionNames();
+        auto labelFor = [&](const QString &id) {
+            for (const auto &entry : actions) if (entry.first == id) return entry.second;
+            return QString();
+        };
+        QVERIFY(!labelFor(QStringLiteral("search")).isEmpty());
+        QVERIFY(!labelFor(QStringLiteral("replace")).isEmpty());
+        QVERIFY(!labelFor(QStringLiteral("search-all-notes")).isEmpty());
+        QCOMPARE(hn::app::ui::defaultKey(QStringLiteral("search-all-notes")), QKeySequence(QStringLiteral("Ctrl+Shift+F")));
+        QCOMPARE(hn::app::ui::defaultKey(QStringLiteral("replace")), QKeySequence(QStringLiteral("Ctrl+H")));
+    }
+    void searchShortcutRoutesByFocusedNoteAndKeepsCustomBinding() {
+        Lib lib; lib.write("a.md", "# A\n\nalpha beta alpha\n");
+        AppController controller(lib.opts());
+        auto settings = controller.settings();
+        settings.keybindings.insert(QStringLiteral("search"), QKeySequence(QStringLiteral("Ctrl+G")));
+        controller.applySettings(settings, controller.prefs());
+
+        auto *session = controller.openSticky("a.md");
+        auto *window = controller.stickyOf("a.md");
+        session->editor()->activeEdit()->setFocus();
+        QTRY_VERIFY(window->isActiveWindow());
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(session->editor()->activeEdit()));
+        QTest::keyClick(session->editor()->activeEdit(), Qt::Key_G, Qt::ControlModifier);
+        auto *query = session->editor()->findChild<QLineEdit *>(QStringLiteral("findQuery"));
+        QVERIFY(query);
+        QTRY_VERIFY(query->isVisible());
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(query));
+
+        query->setFocus();
+        QTest::keyClick(query, Qt::Key_G, Qt::ControlModifier);
+        QTRY_VERIFY(query->isVisible());
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget *>(query));
+        QCOMPARE(controller.settings().keybindings.value(QStringLiteral("search")), QKeySequence(QStringLiteral("Ctrl+G")));
+        QTest::keyClick(query, Qt::Key_H, Qt::ControlModifier);
+        auto *replacement = session->editor()->findChild<QLineEdit *>(QStringLiteral("findReplacement"));
+        QTRY_VERIFY(replacement && replacement->isVisible());
+
+        controller.showOrganizer(true);
+        auto *organizer = controller.organizer();
+        QVERIFY(organizer);
+        QTRY_VERIFY(organizer->isActiveWindow());
+        organizer->list()->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(organizer->list()));
+        QTest::keyClick(organizer->list(), Qt::Key_G, Qt::ControlModifier);
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(organizer->searchEdit()));
+        QVERIFY(window);
+    }
+    void defaultReplaceAndSearchAllShortcutsWorkInBothEditorsAndModes() {
+        const QByteArray original("# A\n\nalpha beta\n");
+        const QList<QPair<bool, hn::editor::Mode>> routes{
+            {false, hn::editor::Mode::Visual}, {false, hn::editor::Mode::Source},
+            {true, hn::editor::Mode::Visual}, {true, hn::editor::Mode::Source}};
+        for (const auto &[embedded, mode] : routes) {
+            Lib lib; lib.write("a.md", original);
+            AppController controller(lib.opts());
+            NoteSession *session = embedded ? controller.openInOrganizer(QStringLiteral("a.md"))
+                                            : controller.openSticky(QStringLiteral("a.md"));
+            QVERIFY(session);
+            auto *editor = session->editor();
+            if (editor->mode() != mode) QVERIFY(editor->setMode(mode));
+            QWidget *host = embedded ? static_cast<QWidget *>(controller.organizer())
+                                     : static_cast<QWidget *>(controller.stickyOf(QStringLiteral("a.md")));
+            QVERIFY(host);
+            host->show();
+            host->activateWindow(); host->raise();
+            QTRY_VERIFY(host->isActiveWindow());
+            QApplication::processEvents();
+            editor->activeEdit()->setFocus();
+            QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(editor->activeEdit()));
+            const QByteArray beforeBytes = editor->toMarkdownBytes();
+            const int beforeRevision = editor->revision();
+            const bool beforeModified = editor->isModified();
+
+            QTest::keyClick(editor->activeEdit(), Qt::Key_H, Qt::ControlModifier);
+            auto *query = editor->findChild<QLineEdit *>(QStringLiteral("findQuery"));
+            auto *replacement = editor->findChild<QLineEdit *>(QStringLiteral("findReplacement"));
+            QVERIFY(query); QVERIFY(replacement);
+            QTRY_VERIFY(replacement->isVisible());
+            QCOMPARE(editor->toMarkdownBytes(), beforeBytes);
+            QCOMPARE(editor->revision(), beforeRevision);
+            QCOMPARE(editor->isModified(), beforeModified);
+
+            query->setFocus();
+            QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(query));
+            QTest::keyClick(query, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
+            QTRY_VERIFY(controller.organizer() && controller.organizer()->isActiveWindow());
+            QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(controller.organizer()->searchEdit()));
+            QCOMPARE(editor->toMarkdownBytes(), beforeBytes);
+            QCOMPARE(editor->revision(), beforeRevision);
+        }
+    }
+    void largeFontFindControlsStayVisibleInMinimumSticky_data() {
+        QTest::addColumn<int>("modeValue");
+        QTest::addColumn<bool>("replace");
+        for (auto mode : {hn::editor::Mode::Visual, hn::editor::Mode::Source})
+            for (bool replace : {false, true})
+                QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(mode == hn::editor::Mode::Source ? "source" : "visual")
+                    .arg(replace ? "replace" : "find"))) << int(mode) << replace;
+    }
+    void largeFontFindControlsStayVisibleInMinimumSticky() {
+        QFETCH(int, modeValue);
+        QFETCH(bool, replace);
+        const QByteArray bytes = "# Find viewport\n\nalpha beta\n";
+        Lib lib; lib.write("file.md", bytes);
+        AppController controller(lib.opts());
+        auto settings = controller.settings();
+        settings.colorScheme = QStringLiteral("dark");
+        settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs());
+        auto *session = controller.openSticky(QStringLiteral("file.md"));
+        auto *window = controller.stickyOf(QStringLiteral("file.md"));
+        QVERIFY(session && window);
+        window->resize(260, 180);
+        window->show();
+        window->activateWindow();
+        QTRY_VERIFY(window->isActiveWindow());
+
+        auto *editor = session->editor();
+        QVERIFY(editor->setMode(static_cast<hn::editor::Mode>(modeValue)));
+        editor->showFind(replace);
+        auto *query = editor->findChild<QLineEdit *>(QStringLiteral("findQuery"));
+        auto *replacement = editor->findChild<QLineEdit *>(QStringLiteral("findReplacement"));
+        auto *scroll = editor->findChild<QScrollArea *>(QStringLiteral("findScroll"));
+        QVERIFY(query && replacement && scroll);
+        QTRY_VERIFY2(scroll->viewport()->height() >= query->height(),
+            qPrintable(QStringLiteral("find viewport %1px high cannot show %2px query; editor=%3x%4, sticky=%5x%6, status=%7px")
+                .arg(scroll->viewport()->height()).arg(query->height()).arg(editor->width()).arg(editor->height())
+                .arg(window->width()).arg(window->height()).arg(window->status()->height())));
+        const int stableViewportHeight = scroll->viewport()->height();
+        QTest::qWait(50);
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->viewport()->height(), stableViewportHeight);
+        QCOMPARE(editor->toMarkdownBytes(), bytes);
+
+        auto isVisibleInViewport = [scroll](QWidget *control) {
+            const QRect r(control->mapTo(scroll->viewport(), QPoint()), control->size());
+            return scroll->viewport()->rect().contains(r);
+        };
+        auto findGeometry = [scroll](QWidget *control) {
+            const QRect viewport = scroll->viewport()->rect();
+            const QRect mapped(control->mapTo(scroll->viewport(), QPoint()), control->size());
+            return QStringLiteral("control=%1 viewport=%2 mapped=%3 editor=%4 status=%5")
+                .arg(control->objectName())
+                .arg(QStringLiteral("%1,%2 %3x%4").arg(viewport.x()).arg(viewport.y()).arg(viewport.width()).arg(viewport.height()))
+                .arg(QStringLiteral("%1,%2 %3x%4").arg(mapped.x()).arg(mapped.y()).arg(mapped.width()).arg(mapped.height()))
+                .arg(scroll->parentWidget()->parentWidget()->size().width()).arg(scroll->parentWidget()->parentWidget()->height());
+        };
+        query->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(query));
+        QTRY_VERIFY2(isVisibleInViewport(query), qPrintable(findGeometry(query)));
+        const QString screenshotDir = qEnvironmentVariable("HN_SCREENSHOT_DIR");
+        if (!screenshotDir.isEmpty()) {
+            QDir().mkpath(screenshotDir);
+            QVERIFY(window->grab().save(QDir(screenshotDir).filePath(QStringLiteral("sticky-find-query-dark32.png"))));
+        }
+        QSet<QWidget *> expectedControls{query};
+        for (QWidget *control : scroll->widget()->findChildren<QWidget *>())
+            if (control->isVisible() && (control->focusPolicy() & Qt::TabFocus)) expectedControls.insert(control);
+        QSet<QWidget *> seenControls{query};
+        QWidget *lastFindControl = query;
+        for (int i = 0; i < 64 && seenControls.size() < expectedControls.size(); ++i) {
+            QWidget *current = QApplication::focusWidget();
+            QVERIFY(current);
+            QTest::keyClick(current, Qt::Key_Tab);
+            QTRY_VERIFY(QApplication::focusWidget());
+            QWidget *focused = QApplication::focusWidget();
+            QVERIFY2(scroll->widget()->isAncestorOf(focused), qPrintable(QStringLiteral("Tab left Find before reaching all controls; seen=%1/%2 focus=%3")
+                .arg(seenControls.size()).arg(expectedControls.size()).arg(focused->objectName())));
+            QTRY_VERIFY2(isVisibleInViewport(focused), qPrintable(findGeometry(focused)));
+            seenControls.insert(focused);
+            lastFindControl = focused;
+            const QString name = focused == scroll->widget()->findChild<QWidget *>(QStringLiteral("findPrevious"))
+                ? QStringLiteral("sticky-find-previous-dark32.png")
+                : focused == scroll->widget()->findChild<QWidget *>(QStringLiteral("findReplace"))
+                    ? QStringLiteral("sticky-find-replace-dark32.png") : QString();
+            if (!screenshotDir.isEmpty() && !name.isEmpty()) QVERIFY(window->grab().save(QDir(screenshotDir).filePath(name)));
+        }
+        QCOMPARE(seenControls, expectedControls);
+        for (QWidget *control : expectedControls) QVERIFY2(seenControls.contains(control), qPrintable(QStringLiteral("Tab did not reach %1").arg(control->accessibleName().isEmpty() ? control->objectName() : control->accessibleName())));
+        lastFindControl->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), lastFindControl);
+        seenControls = {lastFindControl};
+        for (int i = 0; i < 64 && seenControls.size() < expectedControls.size(); ++i) {
+            QWidget *current = QApplication::focusWidget();
+            QVERIFY(current);
+            QTest::keyClick(current, Qt::Key_Tab, Qt::ShiftModifier);
+            QTRY_VERIFY(QApplication::focusWidget());
+            QWidget *focused = QApplication::focusWidget();
+            QVERIFY2(scroll->widget()->isAncestorOf(focused), qPrintable(QStringLiteral("Shift+Tab left Find before reaching all controls; seen=%1/%2 focus=%3")
+                .arg(seenControls.size()).arg(expectedControls.size()).arg(focused->objectName())));
+            QTRY_VERIFY2(isVisibleInViewport(focused), qPrintable(findGeometry(focused)));
+            seenControls.insert(focused);
+        }
+        QCOMPARE(seenControls, expectedControls);
+        query->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(query));
+        QTest::keyClick(query, Qt::Key_Escape);
+        auto *activeEdit = editor->activeEdit();
+        QTRY_COMPARE(QApplication::focusWidget(), activeEdit);
+        QTRY_VERIFY2(editor->rect().contains(QRect(activeEdit->mapTo(editor, QPoint()), activeEdit->size())),
+            qPrintable(QStringLiteral("active editor control not visible after Escape: editor=%1x%2 edit=%3x%4")
+                .arg(editor->width()).arg(editor->height()).arg(activeEdit->width()).arg(activeEdit->height())));
+        QTRY_VERIFY2(activeEdit->height() >= activeEdit->fontMetrics().height(),
+            qPrintable(QStringLiteral("active editor has no readable line after Escape: edit=%1px line=%2px")
+                .arg(activeEdit->height()).arg(activeEdit->fontMetrics().height())));
+        QTRY_COMPARE(window->size(), QSize(260, 180));
+        QCOMPARE(editor->toMarkdownBytes(), bytes);
+    }
+    void largeFontFindAndRecoveryControlsShareFocusSpace() {
+        const QByteArray original = "# Recovery focus\n\nbody\n";
+        const QByteArray external = "# External\n\nchanged on disk\n";
+        Lib lib; lib.write("file.md", original);
+        AppController controller(lib.opts());
+        auto settings = controller.settings();
+        settings.colorScheme = QStringLiteral("dark");
+        settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs());
+        auto *session = controller.openSticky(QStringLiteral("file.md"));
+        QVERIFY(session);
+        session->setTiming({60000, 60000});
+        typeText(session, QStringLiteral(" local"));
+        const QByteArray local = session->editor()->toMarkdownBytes();
+        lib.write("file.md", external);
+        controller.repo().reconcileNow();
+        QTRY_COMPARE(session->state(), NoteSession::State::Conflict);
+
+        auto *window = controller.stickyOf(QStringLiteral("file.md"));
+        QVERIFY(window);
+        window->resize(260, 180);
+        QTRY_COMPARE(window->size(), QSize(260, 180));
+        auto *editor = session->editor();
+        editor->showFind(true);
+        auto *query = editor->findChild<QLineEdit *>(QStringLiteral("findQuery"));
+        auto *findScroll = editor->findChild<QScrollArea *>(QStringLiteral("findScroll"));
+        auto *status = window->status();
+        auto *statusScroll = status->findChild<QScrollArea *>();
+        QVERIFY(query && findScroll && statusScroll && status->actionsVisible());
+        query->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(query));
+        auto fullIn = [](QScrollArea *area, QWidget *control) {
+            return area->viewport()->rect().contains(QRect(control->mapTo(area->viewport(), QPoint()), control->size()));
+        };
+        auto fullInWindow = [](QWidget *host, QWidget *control) {
+            return host->rect().contains(QRect(control->mapTo(host, QPoint()), control->size()));
+        };
+        auto geometry = [](QScrollArea *area, QWidget *control) {
+            const QRect viewport = area->viewport()->rect();
+            const QRect mapped(control->mapTo(area->viewport(), QPoint()), control->size());
+            auto *window = qobject_cast<hn::app::StickyWindow *>(area->window());
+            auto *editor = window && window->session() ? window->session()->editor() : nullptr;
+            auto *status = window ? window->status() : nullptr;
+            return QStringLiteral("%1 viewport=%2 mapped=%3 window=%4x%5 header=%6 editor=%7x%8 status=%9 focused=%10")
+                .arg(control->objectName())
+                .arg(QStringLiteral("%1,%2 %3x%4").arg(viewport.x()).arg(viewport.y()).arg(viewport.width()).arg(viewport.height()))
+                .arg(QStringLiteral("%1,%2 %3x%4").arg(mapped.x()).arg(mapped.y()).arg(mapped.width()).arg(mapped.height()))
+                .arg(area->window()->width()).arg(area->window()->height()).arg(window ? window->header()->height() : -1)
+                .arg(editor ? editor->width() : -1).arg(editor ? editor->height() : -1).arg(status ? status->height() : -1)
+                .arg(QApplication::focusWidget() ? QApplication::focusWidget()->objectName() : QStringLiteral("<none>"));
+        };
+        QTRY_VERIFY2(fullIn(findScroll, query), qPrintable(geometry(findScroll, query)));
+        QTRY_VERIFY2(fullInWindow(window, query), qPrintable(geometry(findScroll, query)));
+        const QString screenshotDir = qEnvironmentVariable("HN_SCREENSHOT_DIR");
+        if (!screenshotDir.isEmpty()) {
+            QDir().mkpath(screenshotDir);
+            QVERIFY(window->grab().save(QDir(screenshotDir).filePath(QStringLiteral("sticky-recovery-find-query-dark32.png"))));
+        }
+
+        const QStringList recoveryNames{QStringLiteral("reload"), QStringLiteral("copy"), QStringLiteral("replace")};
+        QSet<QString> seenRecovery;
+        for (int i = 0; i < 128 && seenRecovery.size() < recoveryNames.size(); ++i) {
+            QWidget *current = QApplication::focusWidget();
+            QVERIFY(current);
+            QTest::keyClick(current, Qt::Key_Tab);
+            QApplication::processEvents();
+            QWidget *focused = QApplication::focusWidget();
+            QVERIFY(focused);
+            if (findScroll->widget()->isAncestorOf(focused)) {
+                QTRY_VERIFY2(fullIn(findScroll, focused), qPrintable(QStringLiteral("Tab clipped Find control: %1").arg(focused->objectName())));
+                QTRY_VERIFY2(fullInWindow(window, focused), qPrintable(geometry(findScroll, focused)));
+            }
+            for (const auto &name : recoveryNames) if (focused == status->button(name)) {
+                seenRecovery.insert(name);
+                QTRY_VERIFY2(fullIn(statusScroll, focused), qPrintable(QStringLiteral("Tab clipped recovery action: %1").arg(name)));
+                QTRY_VERIFY2(fullInWindow(window, focused), qPrintable(geometry(statusScroll, focused)));
+                if (!screenshotDir.isEmpty()) QVERIFY(window->grab().save(QDir(screenshotDir).filePath(QStringLiteral("sticky-recovery-%1-dark32.png").arg(name))));
+            }
+        }
+        QCOMPARE(seenRecovery, QSet<QString>(recoveryNames.begin(), recoveryNames.end()));
+        QCOMPARE(editor->toMarkdownBytes(), local);
+        QCOMPARE(lib.read("file.md"), external);
+        QCOMPARE(session->state(), NoteSession::State::Conflict);
+
+        QSet<QString> reverseRecovery;
+        bool returnedToQuery = false;
+        for (int i = 0; i < 128 && (!returnedToQuery || reverseRecovery.size() < recoveryNames.size()); ++i) {
+            QWidget *current = QApplication::focusWidget();
+            QVERIFY(current);
+            QTest::keyClick(current, Qt::Key_Tab, Qt::ShiftModifier);
+            QApplication::processEvents();
+            QWidget *focused = QApplication::focusWidget();
+            QVERIFY(focused);
+            if (findScroll->widget()->isAncestorOf(focused)) {
+                QTRY_VERIFY2(fullIn(findScroll, focused), qPrintable(QStringLiteral("Shift+Tab clipped Find control: %1").arg(focused->objectName())));
+                QTRY_VERIFY2(fullInWindow(window, focused), qPrintable(geometry(findScroll, focused)));
+            }
+            for (const auto &name : recoveryNames) if (focused == status->button(name)) {
+                reverseRecovery.insert(name);
+                QTRY_VERIFY2(fullIn(statusScroll, focused), qPrintable(QStringLiteral("Shift+Tab clipped recovery action: %1").arg(name)));
+                QTRY_VERIFY2(fullInWindow(window, focused), qPrintable(geometry(statusScroll, focused)));
+            }
+            returnedToQuery = focused == query;
+        }
+        QVERIFY(returnedToQuery);
+        QCOMPARE(reverseRecovery, QSet<QString>(recoveryNames.begin(), recoveryNames.end()));
+        QCOMPARE(editor->toMarkdownBytes(), local);
+        QCOMPARE(lib.read("file.md"), external);
+    }
+    void findGridAdaptsToLiveFontAndWindowResize() {
+        Lib lib; lib.write("file.md", "# Responsive find\n\nbody\n");
+        AppController controller(lib.opts());
+        auto settings = controller.settings();
+        settings.colorScheme = QStringLiteral("dark");
+        settings.fontSize = 14;
+        controller.applySettings(settings, controller.prefs());
+        auto *session = controller.openSticky(QStringLiteral("file.md"));
+        auto *window = controller.stickyOf(QStringLiteral("file.md"));
+        QVERIFY(session && window);
+        window->resize(620, 360);
+        window->show();
+        QTRY_COMPARE(window->size(), QSize(620, 360));
+        auto *editor = session->editor();
+        editor->showFind(true);
+        auto *scroll = editor->findChild<QScrollArea *>(QStringLiteral("findScroll"));
+        auto *controls = editor->findChild<QWidget *>(QStringLiteral("findControls"));
+        auto *query = editor->findChild<QLineEdit *>(QStringLiteral("findQuery"));
+        auto *replace = editor->findChild<QPushButton *>(QStringLiteral("findReplace"));
+        QVERIFY(scroll && controls && query && replace);
+        QTRY_VERIFY(controls->width() <= scroll->viewport()->width());
+
+        settings = controller.settings();
+        settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs());
+        window->resize(260, 180);
+        QTRY_COMPARE(window->size(), QSize(260, 180));
+        query->setFocus();
+        QTRY_VERIFY(scroll->viewport()->rect().contains(QRect(query->mapTo(scroll->viewport(), QPoint()), query->size())));
+        QTRY_VERIFY(controls->width() <= scroll->viewport()->width());
+        QVERIFY(!scroll->horizontalScrollBar()->isVisible());
+        replace->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(replace));
+        QTRY_VERIFY(scroll->viewport()->rect().contains(QRect(replace->mapTo(scroll->viewport(), QPoint()), replace->size())));
+        if (const QString output = qEnvironmentVariable("HN_SCREENSHOT_DIR"); !output.isEmpty()) {
+            QDir().mkpath(output);
+            QVERIFY(window->grab().save(QDir(output).filePath(QStringLiteral("sticky-find-live-resize-dark32.png"))));
+        }
+    }
+    void focusedFindControlStaysVisibleAfterResizeBack_data() {
+        QTest::addColumn<int>("modeValue");
+        for (auto mode : {hn::editor::Mode::Visual, hn::editor::Mode::Source})
+            QTest::newRow(mode == hn::editor::Mode::Source ? "source" : "visual") << int(mode);
+    }
+    void focusedFindControlStaysVisibleAfterResizeBack() {
+        QFETCH(int, modeValue);
+        const QByteArray bytes = "# Resize back\n\nalpha beta\n";
+        Lib lib; lib.write("file.md", bytes);
+        AppController controller(lib.opts());
+        auto settings = controller.settings();
+        settings.colorScheme = QStringLiteral("dark");
+        settings.fontSize = 32;
+        controller.applySettings(settings, controller.prefs());
+        auto *session = controller.openSticky(QStringLiteral("file.md"));
+        auto *window = controller.stickyOf(QStringLiteral("file.md"));
+        QVERIFY(session && window);
+        window->resize(260, 180);
+        window->show();
+        QTRY_COMPARE(window->size(), QSize(260, 180));
+        auto *editor = session->editor();
+        QVERIFY(editor->setMode(static_cast<hn::editor::Mode>(modeValue)));
+        editor->showFind(true);
+        auto *scroll = editor->findChild<QScrollArea *>(QStringLiteral("findScroll"));
+        auto *replaceAll = editor->findChild<QPushButton *>(QStringLiteral("findReplaceAll"));
+        QVERIFY(scroll && replaceAll);
+        replaceAll->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(replaceAll));
+        const QByteArray beforeBytes = editor->toMarkdownBytes();
+        const int beforeRevision = editor->revision();
+        const bool beforeModified = editor->isModified();
+        auto fullIn = [](QWidget *area, QWidget *control) {
+            return area->rect().contains(QRect(control->mapTo(area, QPoint()), control->size()));
+        };
+        auto geometry = [scroll, replaceAll] {
+            return QStringLiteral("viewport=%1,%2 %3x%4 control=%5,%6 %7x%8")
+                .arg(scroll->viewport()->x()).arg(scroll->viewport()->y()).arg(scroll->viewport()->width()).arg(scroll->viewport()->height())
+                .arg(replaceAll->mapTo(scroll->viewport(), QPoint()).x()).arg(replaceAll->mapTo(scroll->viewport(), QPoint()).y())
+                .arg(replaceAll->width()).arg(replaceAll->height());
+        };
+        QTRY_VERIFY2(fullIn(scroll->viewport(), replaceAll),
+            qPrintable(QStringLiteral("initial focused Replace all clipped by Find viewport: %1").arg(geometry())));
+        for (const QSize size : {QSize(640, 480), QSize(260, 180), QSize(260, 480), QSize(260, 180)}) {
+            window->resize(size);
+            QTest::qWait(50);
+            QTRY_COMPARE(window->size(), size);
+            QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(replaceAll));
+            QTRY_VERIFY2(fullIn(scroll->viewport(), replaceAll),
+                qPrintable(QStringLiteral("focused Replace all clipped after resize to %1x%2: %3")
+                    .arg(size.width()).arg(size.height()).arg(geometry())));
+        }
+        QTRY_VERIFY2(fullIn(scroll->viewport(), replaceAll),
+            qPrintable(QStringLiteral("focused Replace all clipped by Find viewport: %1")
+                .arg(geometry())));
+        QTRY_VERIFY(fullIn(window, replaceAll));
+        QCOMPARE(editor->toMarkdownBytes(), beforeBytes);
+        QCOMPARE(editor->revision(), beforeRevision);
+        QCOMPARE(editor->isModified(), beforeModified);
+        QCOMPARE(window->size(), QSize(260, 180));
+    }
+    void defaultSearchAllBindingYieldsToStoredBindingConflicts() {
+        Lib lib; AppController controller(lib.opts());
+        QCOMPARE(controller.effectiveBindings().value(QStringLiteral("search-all-notes")), QKeySequence(QStringLiteral("Ctrl+Shift+F")));
+        auto settings = controller.settings();
+        settings.keybindings.insert(QStringLiteral("bold"), QKeySequence(QStringLiteral("Ctrl+Shift+F")));
+        settings.keybindings.insert(QStringLiteral("italic"), QKeySequence(QStringLiteral("Ctrl+H")));
+        controller.applySettings(settings, controller.prefs());
+        QVERIFY(!controller.effectiveBindings().contains(QStringLiteral("search-all-notes")));
+        QVERIFY(!controller.effectiveBindings().contains(QStringLiteral("replace")));
+        settings = controller.settings();
+        settings.keybindings.insert(QStringLiteral("search-all-notes"), QKeySequence());
+        controller.applySettings(settings, controller.prefs());
+        QVERIFY(controller.effectiveBindings().contains(QStringLiteral("search-all-notes")));
+        QVERIFY(controller.effectiveBindings().value(QStringLiteral("search-all-notes")).isEmpty());
+    }
+    void paletteExposesNoteFindReplaceAndLibrarySearch() {
+        Lib lib; lib.write("a.md", "# A\n\nalpha beta\n");
+        AppController controller(lib.opts());
+        auto *session = controller.openSticky("a.md");
+        auto *window = controller.stickyOf("a.md");
+        session->editor()->activeEdit()->setFocus();
+        controller.showPalette(window, session);
+        auto *palette = CommandPalette::openOn(window);
+        QVERIFY(palette);
+        palette->setFilter(QStringLiteral("Replace in note"));
+        QCOMPARE(palette->visibleIds(), QStringList{QStringLiteral("app:replace")});
+        palette->activateCurrent();
+        auto *replacement = session->editor()->findChild<QLineEdit *>(QStringLiteral("findReplacement"));
+        QTRY_VERIFY(replacement && replacement->isVisible());
+
+        session->editor()->activeEdit()->setFocus();
+        controller.showPalette(window, session);
+        palette = CommandPalette::openOn(window);
+        QVERIFY(palette);
+        palette->setFilter(QStringLiteral("Search all notes"));
+        QCOMPARE(palette->visibleIds(), QStringList{QStringLiteral("app:search-all-notes")});
+        palette->activateCurrent();
+        QTRY_VERIFY(controller.organizer() && controller.organizer()->searchEdit()->hasFocus());
+
+        QMenu noteMenu;
+        controller.populateNoteMenu(&noteMenu, QStringLiteral("a.md"), false);
+        QAction *searchAll = nullptr;
+        for (auto *action : noteMenu.actions()) if (action->text().startsWith(QStringLiteral("Search all notes"))) searchAll = action;
+        QVERIFY(searchAll);
+    }
+    void paletteSearchAllNotesEnterKeepsOrganizerFocusAfterClose() {
+        const QByteArray original("# A\n\nalpha beta\n");
+        for (bool fromOrganizer : {false, true}) {
+            Lib lib; lib.write("a.md", original);
+            AppController controller(lib.opts());
+            if (!fromOrganizer) {
+                controller.showOrganizer(true);
+                auto *organizer = controller.organizer();
+                QVERIFY(organizer);
+                organizer->list()->setFocus();
+                QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(organizer->list()));
+            }
+            auto *session = fromOrganizer ? controller.openInOrganizer(QStringLiteral("a.md"))
+                                          : controller.openSticky(QStringLiteral("a.md"));
+            QVERIFY(session);
+            auto *host = fromOrganizer ? static_cast<QWidget *>(controller.organizer())
+                                       : static_cast<QWidget *>(controller.stickyOf(QStringLiteral("a.md")));
+            QVERIFY(host);
+            host->show(); host->raise(); host->activateWindow();
+            QTRY_VERIFY(host->isActiveWindow());
+            session->editor()->activeEdit()->setFocus();
+            QTRY_COMPARE(QApplication::focusWidget(), session->editor()->activeEdit());
+            const QByteArray beforeBytes = session->editor()->toMarkdownBytes();
+
+            controller.showPalette(host, session);
+            QPointer<CommandPalette> palette = CommandPalette::openOn(host);
+            QVERIFY(palette);
+            palette->setFilter(QStringLiteral("Search all notes"));
+            QCOMPARE(palette->visibleIds(), QStringList{QStringLiteral("app:search-all-notes")});
+            QTest::keyClick(palette->findChild<QLineEdit *>(), Qt::Key_Return);
+
+            auto *organizer = controller.organizer();
+            QVERIFY(organizer);
+            QTRY_VERIFY(!CommandPalette::openOn(host));
+            QTRY_VERIFY(palette.isNull());
+            QTest::qWait(100);
+            QTRY_VERIFY(organizer->isActiveWindow());
+            QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(organizer->searchEdit()));
+            QCOMPARE(session->editor()->toMarkdownBytes(), beforeBytes);
+            QCOMPARE(lib.read("a.md"), original);
+            if (fromOrganizer) QCOMPARE(organizer->currentSession(), session);
+        }
     }
     void noteDetailsExposeFullIdentityWithoutEditing() {
         Lib lib;

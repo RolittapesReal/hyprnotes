@@ -160,6 +160,7 @@ public:
 
     // ---- settings / theme ----
     void applySettings(const hn::theme::Settings &s, const AppPrefs &p);
+    void resetSmartFormattingPreferences();
     // Import a theme file (Hyprnotes JSON, base16 YAML, VS Code JSON), select and apply it. *message: result / errors / warnings.
     bool importThemeFile(const QString &path, QString *message);
     static QString pluginPathFromMime(const class QMimeData *m);   // the one local .hnplugin file or plugin folder in a drop, else empty
@@ -181,6 +182,7 @@ public:
     bool beginInteractive();                       // first-run choice, session restore, recovery offer (once)
 
 signals:
+    void smartFormattingChanged();
     void exitRequested();
     void quitAborted(const QString &reason);
     void themeChanged();
@@ -194,6 +196,11 @@ signals:
     void notice(const QString &message);
 
 private:
+    void applySmartFormattingToSessions();
+    void acceptSmartFormattingFeedback(hn::theme::SmartContext context, hn::theme::SmartStyle style,
+                                      hn::theme::SmartFeedback feedback, hn::theme::SmartMode originMode,
+                                      quint64 generation);
+    quint64 m_smartFormattingGeneration = 0;
     friend class StickyWindow;
     friend class OrganizerWindow;
     friend class WriteFacade;
@@ -205,6 +212,8 @@ private:
     void finishOrganizerClose();
     void checkQuit();
     void ensureOrganizer();
+    void focusOrganizerWindow();
+    void forgetOrganizerWindow(const QString &token);
     void retireOrganizerNote(NoteSession *prev);
     void applyThemeNow();
     static void applyThemeToken(hn::theme::Theme &t, const QString &token, const QColor &c);

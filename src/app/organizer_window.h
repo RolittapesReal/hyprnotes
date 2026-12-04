@@ -60,6 +60,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *) override;
+    void hideEvent(QHideEvent *) override;
     void dragEnterEvent(QDragEnterEvent *) override;
     void dropEvent(QDropEvent *) override;
     void paintEvent(QPaintEvent *) override;

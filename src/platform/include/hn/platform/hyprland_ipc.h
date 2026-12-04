@@ -92,6 +92,7 @@ public:
   // in an older connection generation.
   void setFloating(const WindowRef& w, bool on, ReplyFn cb = {});
   void setPinned(const WindowRef& w, bool on, ReplyFn cb = {});
+  void focusWindow(const WindowRef& w, ReplyFn cb = {});
   void resizeExact(const WindowRef& w, int width, int height, ReplyFn cb = {});
   void moveExact(const WindowRef& w, int x, int y, ReplyFn cb = {});
   void moveToWorkspace(const WindowRef& w, int workspaceId, ReplyFn cb = {});

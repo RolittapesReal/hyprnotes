@@ -124,6 +124,93 @@ private slots:
         QVERIFY(!QFileInfo::exists(l.cache) || QDir(l.cache).isEmpty());
     }
 
+    void organizer_activation_uses_only_its_verified_hyprland_client() {
+        Lib l;
+        FakeHyprland fake;
+        QString token;
+        int clientMode = 0; // 1: foreign token, 2: foreign process, 3: unmapped, 4: foreign class
+        fake.handler = [&](const QByteArray &cmd) -> QByteArray {
+            if (cmd == "j/clients") {
+                if (token.isEmpty() || clientMode == 5) return "[]";
+                const QString title = clientMode == 1
+                    ? "hyprnotes-organizer:00000000000000ff"
+                    : "hyprnotes-organizer:" + token;
+                const qint64 pid = clientMode == 2 ? QCoreApplication::applicationPid() + 1 : QCoreApplication::applicationPid();
+                return QJsonDocument(QJsonArray{QJsonObject{
+                    {"address", "0x55738da49dd0"}, {"mapped", clientMode != 3}, {"at", QJsonArray{0, 0}},
+                    {"size", QJsonArray{900, 640}}, {"workspace", QJsonObject{{"id", 2}, {"name", "2"}}},
+                    {"floating", true}, {"monitor", 0}, {"class", "hyprnotes"},
+                    {"initialClass", clientMode == 4 ? "other" : "hyprnotes"},
+                    {"title", "Hyprnotes"}, {"initialTitle", title}, {"pid", double(pid)},
+                    {"xwayland", false}, {"pinned", false}}}).toJson(QJsonDocument::Compact);
+            }
+            if (cmd == "j/monitors") return kMonitorsJson;
+            if (cmd == "j/workspaces") return R"([{"id":2,"name":"2","monitorID":0,"windows":1}])";
+            return "ok";
+        };
+        auto o = l.opts();
+        o.useHyprland = true;
+        o.hyprPaths = fake.paths();
+        AppController c(o);
+        QTRY_VERIFY_WITH_TIMEOUT(c.ipc() && c.ipc()->connected(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!fake.evClients.isEmpty(), 5000);
+        c.showOrganizer(false);
+        token = c.organizer()->token();
+        auto refresh = [&] {
+            const int clientsBefore = fake.received.count("j/clients");
+            const int monitorsBefore = fake.received.count("j/monitors");
+            const int workspacesBefore = fake.received.count("j/workspaces");
+            const int closuresBefore = fake.closedRequests;
+            fake.emitEvent("windowtitle>>55738da49dd0,Hyprnotes\n");
+            QTRY_VERIFY_WITH_TIMEOUT(fake.received.count("j/clients") > clientsBefore, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(fake.received.count("j/monitors") > monitorsBefore, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(fake.received.count("j/workspaces") > workspacesBefore, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(fake.closedRequests >= closuresBefore + 3, 5000);
+            QCoreApplication::sendPostedEvents();
+            QCoreApplication::processEvents();
+        };
+        refresh();
+
+        fake.received.clear();
+        c.showOrganizer(false);
+        bool passiveBarrier = false;
+        c.ipc()->request("j/clients", [&](const hn::platform::Reply &r) { passiveBarrier = r.ok(); });
+        QTRY_VERIFY_WITH_TIMEOUT(passiveBarrier, 3000);
+        QVERIFY2(fake.received.filter("hl.dsp.focus").isEmpty(), qPrintable(fake.received.join("\n")));
+        // Exercise the same shared entry point used by all Organizer callers.
+        c.organizer()->present(true);
+        QTRY_VERIFY_WITH_TIMEOUT(fake.received.join("\n").contains("hl.dsp.focus"), 3000);
+        QVERIFY2(fake.received.join("\n").contains("hl.dsp.focus({window='address:0x55738da49dd0'})"),
+                 qPrintable(fake.received.join("\n")));
+        QCOMPARE(fake.received.filter("hl.dsp.focus").size(), 1); // passive present must not dispatch
+
+        fake.received.clear();
+        c.organizer()->hide();
+        c.showOrganizer(true);
+        bool hiddenBarrier = false;
+        c.ipc()->request("j/clients", [&](const hn::platform::Reply &r) { hiddenBarrier = r.ok(); });
+        QTRY_VERIFY_WITH_TIMEOUT(hiddenBarrier, 3000);
+        QVERIFY2(fake.received.filter("hl.dsp.focus").isEmpty(), qPrintable(fake.received.join("\n")));
+
+        for (int mode = 1; mode <= 5; ++mode) {
+            clientMode = 0;
+            refresh();
+            fake.received.clear();
+            c.organizer()->present(true);
+            QTRY_VERIFY_WITH_TIMEOUT(fake.received.join("\n").contains("hl.dsp.focus"), 3000);
+            QCOMPARE(fake.received.filter("hl.dsp.focus").size(), 1);
+
+            clientMode = mode;
+            refresh();
+            fake.received.clear();
+            c.showOrganizer(true);
+            bool barrierComplete = false;
+            c.ipc()->request("j/clients", [&](const hn::platform::Reply &r) { barrierComplete = r.ok(); });
+            QTRY_VERIFY_WITH_TIMEOUT(barrierComplete, 3000);
+            QVERIFY2(fake.received.filter("hl.dsp.focus").isEmpty(), qPrintable(fake.received.join("\n")));
+        }
+    }
+
     // ---- (b) tray default + fontSize in config, app.json migration ----
     void config_defaults_tray_on_and_font_in_config() {
         Lib l; QDir().mkpath(l.dir.filePath("cfg"));

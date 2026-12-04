@@ -25,4 +25,4 @@ Security fixes are made for the latest release. Upgrade from an older release to
 
 ## Verifying a download
 
-Release packages are signed. Check the signing key fingerprint listed in [docs/install.md](docs/install.md) before trusting a package. The SHA-256 check in the Browse tab confirms that a download matches the registry index; it does not show whether the plugin is safe.
+For a published release package, verify its signature and check the signing key fingerprint listed in [docs/install.md](docs/install.md) before trusting it. A local build or source tag does not provide a signed release. The SHA-256 check in the Browse tab confirms that a download matches the registry index; it does not show whether the plugin is safe.

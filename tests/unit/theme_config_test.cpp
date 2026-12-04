@@ -2,6 +2,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QTemporaryDir>
+#include <QJsonDocument>
 #include <hn/theme/animation.h>
 #include "config.h"
 using namespace hn::theme;
@@ -15,6 +16,42 @@ class ConfigTest : public QObject {
         QSaveFile f(path()); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(b); QVERIFY(f.commit());
     }
 private slots:
+    void smartFormattingRoundTripAndMalformedRetention() {
+        Config c(path());
+        QCOMPARE(c.settings().smartFormatting.mode, SmartMode::Off);
+        Settings settings = c.settings();
+        settings.smartFormatting.mode = SmartMode::Explore;
+        settings.smartFormatting.scores[1] = -4;
+        settings.smartFormatting.scores[14] = 8;
+        settings.smartFormatting.rules = {{int(SmartContext::Section), SmartStyle::H3, false, true},
+                                          {-1, SmartStyle::Italic, true, true}};
+        QVERIFY(c.save(settings));
+        Config loaded(path());
+        QVERIFY(loaded.settings().smartFormatting == settings.smartFormatting);
+        QFile file(path()); QVERIFY(file.open(QIODevice::ReadOnly));
+        QJsonObject json = QJsonDocument::fromJson(file.readAll()).object(); file.close();
+        QVERIFY(json["smartFormatting"].isObject());
+        QJsonObject invalid = json["smartFormatting"].toObject();
+        invalid["mode"] = 99;
+        json["smartFormatting"] = invalid;
+        write(QJsonDocument(json).toJson());
+        QVERIFY(!loaded.reload());
+        QVERIFY(!loaded.lastError().isEmpty());
+        QVERIFY(loaded.settings().smartFormatting == settings.smartFormatting);
+    }
+    void smartFormattingRejectsConflictingSaveWithoutOverwritingFile() {
+        Config c(path());
+        QVERIFY(c.save(c.settings()));
+        QFile file(path()); QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray before = file.readAll(); file.close();
+        Settings invalid = c.settings();
+        invalid.smartFormatting.rules = {{int(SmartContext::Section), SmartStyle::H2, false, true},
+                                         {int(SmartContext::Section), SmartStyle::H3, false, true}};
+        QVERIFY(!c.save(invalid));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), before);
+        QCOMPARE(c.settings().smartFormatting.mode, SmartMode::Off);
+    }
     void init() { QDir(dir.path()).removeRecursively(); QDir().mkpath(dir.path()); }
     void defaultsAndNoWriteAtLoad() {
         Config c(path());

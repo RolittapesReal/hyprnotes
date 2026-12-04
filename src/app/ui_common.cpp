@@ -154,14 +154,19 @@ QString relativeTime(const QDateTime &t) {
 
 const QList<QPair<QString, QString>> &actionNames() {
     static const QList<QPair<QString, QString>> n{
-        {"new-note", "New note"}, {"toggle-organizer", "Show or hide organizer"}, {"search", "Search"}, {"toggle-source", "Toggle source mode"},
+        {"new-note", "New note"}, {"toggle-organizer", "Show or hide organizer"}, {"search", "Find in note"}, {"replace", "Replace in note"}, {"search-all-notes", "Search all notes"}, {"toggle-source", "Toggle source mode"},
         {"command-palette", "Command palette"},
         {"bold", "Bold"}, {"italic", "Italic"}, {"strike", "Strikethrough"}, {"code", "Inline code"}, {"link", "Link"}, {"h1", "Heading"},
         {"list-ul", "Bulleted list"}, {"list-ol", "Numbered list"}, {"check", "Checklist"}, {"quote", "Quote"}};
     return n;
 }
 
-QKeySequence defaultKey(const QString &id) { return id == "command-palette" ? QKeySequence("Ctrl+Shift+P") : QKeySequence(); }
+QKeySequence defaultKey(const QString &id) {
+    if (id == "command-palette") return QKeySequence("Ctrl+Shift+P");
+    if (id == "search-all-notes") return QKeySequence("Ctrl+Shift+F");
+    if (id == "replace") return QKeySequence("Ctrl+H");
+    return {};
+}
 
 QVector<QRect> paintTagChips(QPainter *p, const QRect &r, const QStringList &tags, int hover, bool onSelection) {
     QVector<QRect> hits;

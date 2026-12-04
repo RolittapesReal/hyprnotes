@@ -20,6 +20,7 @@ public:
     static constexpr int kRow = 28;
     explicit StatusStrip(AppController *c, QWidget *parent = nullptr);
     void setSession(NoteSession *s);
+    void setHeightBudget(int height);
     void flash(const QString &message);          // transient info/error line (6 s, single-shot timer)
     QString labelText() const { return m_label->text(); }
     QString detailText() const { return m_detail->text(); }
@@ -36,6 +37,7 @@ private:
     QScrollArea *m_scroll;
     QWidget *m_content;
     bool m_layoutBusy = false;
+    int m_heightBudget = -1;
     AppController *m_c;
     QPointer<NoteSession> m_s;
     QList<QMetaObject::Connection> m_conns;

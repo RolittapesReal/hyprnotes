@@ -262,7 +262,7 @@ void FormattingToolbar::runCommand(const std::function<void()> &command)
 {
     const QPointer<QToolButton> control = m_menuControl ? m_menuControl : m_keyboardControl;
     m_inCommand = true;
-    command();
+    m_ed->runUserFormatting(command);
     m_inCommand = false;
     updateState();
     restoreFocus(control);

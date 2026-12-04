@@ -12,8 +12,13 @@
 #include "hn/editor/types.h"
 #include "hn/editor/wiki_links.h"
 #include "hn/theme/theme.h"
+#include "hn/theme/smart_format.h"
 
 class QStackedLayout;
+class QLineEdit;
+class QLabel;
+class QCheckBox;
+class QResizeEvent;
 
 namespace hn::editor {
 
@@ -75,9 +80,19 @@ public:
     void paste();
     void selectAll();
     void focusEditor();
+    void showFind(bool replace = false);
+    bool findNext(bool backwards = false);
+    bool replaceCurrent();
+    int replaceAll();
 
     void setTheme(const hn::theme::Theme &t);
     const hn::theme::Theme &theme() const { return m_theme; }
+    // Opt-in local smart formatting. The generation protects reset/settings updates from stale feedback.
+    void setSmartFormatting(const hn::theme::SmartFormatting &settings, quint64 generation = 0);
+    // View-only space arbitration by the containing window; proposals remain pending.
+    void setSmartFeedbackSuppressed(bool suppressed);
+    // UI boundary for an explicitly requested formatting action. Programmatic/plugin calls must use the normal commands.
+    void runUserFormatting(const std::function<void()> &command);
 
     // ---- additive hooks for plugins ----
     // Called after a typed character; never inside code (block, inline or fenced source), during IME composition, or with a
@@ -139,6 +154,9 @@ public:
     QPlainTextEdit *sourceEdit() const;
     QWidget *activeEdit() const;
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+
 signals:
     void contentChanged(int revision);
     void modeChanged(hn::editor::Mode mode, const QString &reason);
@@ -152,9 +170,19 @@ signals:
     void completionRequested(const hn::editor::CompletionRequest &req);         // see setCompletionTriggers()
     void completionAccepted(const hn::editor::CompletionItem &item);            // after the insertion was applied
     void completionDismissed();
+    void smartFormattingApplied();
+    void smartFeedbackFocusRequested();
+    void smartFormattingFeedback(hn::theme::SmartContext context, hn::theme::SmartStyle style,
+                                 hn::theme::SmartFeedback feedback, hn::theme::SmartMode originMode,
+                                 quint64 generation);
 
 private:
     void switchTo(Mode m, const QString &reason, bool notify = true);
+    void initFindBar();
+    void updateFindScrollArea();
+    void updateFindGridLayout();
+    void updateFindBar();
+    void closeFindBar();
     void notifyModeChanged();
     void setVisualContent(const QString &md, bool newEpoch = true);
     void setSourceContent(const QString &text);
@@ -180,7 +208,18 @@ private:
     void linksRefreshHooks();
     void paintLinks(QPainter &p);
     bool activateAtCaret();
+    struct SmartImpl;
+    void destroySmart();
+    void smartCancelPending(bool dismissFeedback);
+    void smartThemeChanged();
+    void smartRelayoutFeedback();
+    void smartViewportResized(bool shrinking);
+    void smartHistoryUndoCompleted(int firstBlock, int blockCount);
+    void smartTyped();
+    void smartManual(hn::theme::SmartStyle style);
     LinksImpl *m_l = nullptr;   // null until the plugin API is used (raw: LinksImpl is private to note_editor_links.cpp)
+    bool m_smartFeedbackSuppressed = false;
+    SmartImpl *m_smart = nullptr; // null until an active smart-formatting mode is selected
 
     TriggerHandler m_trigger;
     bool m_inTrigger = false;
@@ -188,6 +227,13 @@ private:
     VisualEdit *m_vis;
     SourceEdit *m_src;
     QStackedLayout *m_stack;
+    QWidget *m_findBar = nullptr;
+    bool m_findCompactLayout = false;
+    int m_findWideMinimumWidth = 0;
+    QLineEdit *m_findQuery = nullptr, *m_findReplacement = nullptr;
+    QCheckBox *m_findMatchCase = nullptr;
+    QLabel *m_findStatus = nullptr, *m_findMode = nullptr;
+    bool m_findReplace = false;
     Mode m_mode = Mode::Visual;
     QString m_reason;
     bool m_invalid = false, m_loading = false, m_bom = false;

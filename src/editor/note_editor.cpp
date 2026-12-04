@@ -4,6 +4,9 @@
 #include <QClipboard>
 #include <QFontDatabase>
 #include <QInputDialog>
+#include <QPalette>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QMenu>
 #include <QScrollBar>
 #include <QSet>
@@ -38,8 +41,11 @@ NoteEditor::NoteEditor(QWidget *parent) : QWidget(parent)
 {
     m_vis = new VisualEdit(&m_rec, this);
     m_src = new SourceEdit(&m_rec, this);
-    m_stack = new QStackedLayout(this);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    m_stack = new QStackedLayout();
     m_stack->setContentsMargins(0, 0, 0, 0);
+    outer->addLayout(m_stack);
     m_stack->addWidget(m_vis);
     m_stack->addWidget(m_src);
     setFocusProxy(m_vis);
@@ -55,6 +61,18 @@ NoteEditor::NoteEditor(QWidget *parent) : QWidget(parent)
     connect(m_src->document(), &QTextDocument::contentsChange, this, [this] { m_exactRev = -1; });
 
     m_vis->afterTyping = [this] { checkTrigger(); if (m_l) linksTyped(); };
+    m_vis->afterRealKeyboardTyping = [this] { smartTyped(); };
+    m_vis->afterCompletedInput = [this] { smartTyped(); };
+    m_vis->afterViewportResize = [this](bool shrinking) { smartViewportResized(shrinking); };
+    m_vis->afterManualFormat = [this] {
+        hn::theme::SmartStyle style = hn::theme::SmartStyle::None;
+        QTextBlock block = m_vis->textCursor().block();
+        if (block.blockFormat().headingLevel() >= 1 && block.blockFormat().headingLevel() <= 6)
+            style = static_cast<hn::theme::SmartStyle>(static_cast<int>(hn::theme::SmartStyle::H1) + block.blockFormat().headingLevel() - 1);
+        else if (m_vis->inlineActive(InlineStyle::Bold)) style = hn::theme::SmartStyle::Bold;
+        else if (m_vis->inlineActive(InlineStyle::Italic)) style = hn::theme::SmartStyle::Italic;
+        smartManual(style);
+    };
     m_src->afterTyping = [this] { checkTrigger(); if (m_l) linksTyped(); };
     connect(&m_rec, &EditRecorder::changed, this, [this](int r) { if (!m_loading) emit contentChanged(r); });
     connect(&m_rec, &EditRecorder::recoveryWriteFailed, this, &NoteEditor::historyWarning);
@@ -110,6 +128,7 @@ QByteArray NoteEditor::encode(QString text) const
 
 void NoteEditor::load(const QByteArray &fileBytes)
 {
+    smartCancelPending(true);
     m_loading = true;
     m_orig = fileBytes;
     m_exactBytes.clear();
@@ -149,6 +168,7 @@ void NoteEditor::load(const QByteArray &fileBytes)
     m_vis->moveCursor(QTextCursor::Start);
     m_src->moveCursor(QTextCursor::Start);
     emitCursorInfo();
+    updateFindBar();
 }
 
 bool NoteEditor::replaceMarkdownBytesUndoably(const QByteArray &bytes, QString *error)
@@ -328,6 +348,7 @@ void NoteEditor::convertInvalidUtf8()
 
 void NoteEditor::switchTo(Mode m, const QString &reason, bool notify)
 {
+    if (m != m_mode) smartCancelPending(true);
     const bool focus = hasFocus() || activeEdit()->hasFocus();
     m_mode = m;
     m_reason = reason;
@@ -357,6 +378,7 @@ void NoteEditor::switchTo(Mode m, const QString &reason, bool notify)
 
 void NoteEditor::notifyModeChanged()
 {
+    updateFindBar();
     if (m_l) dismissCompletions();
     emit modeChanged(m_mode, m_reason);
     emit formatStateChanged();
@@ -465,7 +487,13 @@ bool NoteEditor::undo()
         m_rec.touch();
         return true;
     }
-    return m_rec.undoRegion();
+    const Tx *pending = h.peekUndo();
+    const bool formatting = pending->kind == TxKind::Format || pending->kind == TxKind::Auto;
+    const int firstBlock = pending->before.start;
+    const int blockCount = pending->before.blocks.size();
+    const bool undone = m_rec.undoRegion();
+    if (undone && formatting) smartHistoryUndoCompleted(firstBlock, blockCount);
+    return undone;
 }
 
 bool NoteEditor::redo()
@@ -638,7 +666,24 @@ void NoteEditor::showContextMenu(QWidget *edit, const QPoint &p)
 
 void NoteEditor::setTheme(const hn::theme::Theme &t)
 {
+    smartCancelPending(false);
     m_theme = t;
+    if (m_findBar) {
+        QFont barFont = font();
+        if (!t.fontFamily.isEmpty()) barFont.setFamily(t.fontFamily);
+        barFont.setPixelSize(t.baseSize);
+        m_findBar->setFont(barFont);
+        QPalette barPalette = m_findBar->palette();
+        barPalette.setColor(QPalette::Window, t.surface);
+        barPalette.setColor(QPalette::WindowText, t.text);
+        m_findBar->setPalette(barPalette);
+        m_findBar->setAutoFillBackground(true);
+        for (auto *button : m_findBar->findChildren<QPushButton *>())
+            if (button->accessibleName() == tr("Close find bar"))
+                button->setIcon(hn::theme::icon(QStringLiteral("close"), t.text, 16));
+        m_findWideMinimumWidth = 0;
+        updateFindGridLayout();
+    }
     m_lh = t.lineHeight;
     QFont f = font();
     if (!t.fontFamily.isEmpty()) f.setFamily(t.fontFamily);
@@ -667,6 +712,7 @@ void NoteEditor::setTheme(const hn::theme::Theme &t)
     m_src->setFont(mono);
     m_vis->normalizeDocument();
     restyleCompletionPopup();
+    smartThemeChanged();
 }
 
 } // namespace hn::editor

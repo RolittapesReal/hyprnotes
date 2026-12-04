@@ -892,6 +892,7 @@ end }
         auto *pal = CommandPalette::openOn(w);
         QVERIFY(pal);
         QVERIFY(pal->visibleIds().size() >= 6);                                      // hello registers 4 commands + toolbar + menu
+        QVERIFY(pal->visibleIds().contains(QStringLiteral("app:search-all-notes")));
         pal->setFilter("shout");
         QCOMPARE(pal->visibleIds().size(), 1);
         pal->setFilter("");
@@ -916,13 +917,49 @@ end }
         QTest::qWait(50);
         QVERIFY(!CommandPalette::openOn(w));
         QCOMPARE(plain(s), after);
-        // without any plugin command the palette says so
+        // with plugin commands disabled, app commands remain available
         QVERIFY(c.plugins().manager()->disable("hello"));
         QTest::keyClick(w, Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
         pal = CommandPalette::openOn(w);
         QVERIFY(pal);
-        QVERIFY(pal->visibleIds().isEmpty());
+        QCOMPARE(pal->visibleIds().size(), 3);
+        QVERIFY(pal->visibleIds().contains(QStringLiteral("app:search-all-notes")));
         pal->dismiss();
+    }
+
+    void palette_distinguishes_duplicate_ids_across_plugin_action_types() {
+        Lib l;
+        const QString src = l.dir.filePath("src");
+        mk(src, "same-id", {"ui"}, R"(
+hn.command{ id = "shared", title = "Shared command", run = function() hn.log("PICKED_COMMAND") end }
+hn.menu_item{ id = "shared", title = "Shared menu", where = "note", run = function() hn.log("PICKED_MENU") end }
+hn.toolbar_button{ id = "shared", title = "Shared toolbar", run = function() hn.log("PICKED_TOOLBAR") end }
+)", {}, "Same ID");
+        l.write("a.md", "# T\n\ntext\n");
+        AppController c(accepting(l));
+        c.start(Action::Background);
+        QVERIFY(c.plugins().install(src + "/same-id", nullptr, nullptr).ok);
+        auto *s = c.openSticky("a.md");
+        auto *w = c.stickyOf("a.md");
+        w->show();
+        QVERIFY(QTest::qWaitForWindowExposed(w));
+
+        c.showPalette(w, s);
+        auto *pal = CommandPalette::openOn(w); QVERIFY(pal);
+        pal->setFilter(QStringLiteral("Shared menu"));
+        QCOMPARE(pal->visibleIds().size(), 1);
+        pal->activateCurrent();
+        QTRY_VERIFY(logged("PICKED_MENU"));
+        QVERIFY(!logged("PICKED_COMMAND"));
+
+        g_logs.clear();
+        c.showPalette(w, s);
+        pal = CommandPalette::openOn(w); QVERIFY(pal);
+        pal->setFilter(QStringLiteral("Shared toolbar"));
+        QCOMPARE(pal->visibleIds().size(), 1);
+        pal->activateCurrent();
+        QTRY_VERIFY(logged("PICKED_TOOLBAR"));
+        QVERIFY(!logged("PICKED_COMMAND"));
     }
 
     void plugin_keys_use_the_keybinding_system_with_conflict_rules() {
@@ -932,6 +969,7 @@ end }
 hn.command{ id = "go", title = "Go", key = "Ctrl+Alt+U", run = function() hn.note.insert("[go]") end }
 hn.command{ id = "plain", title = "Plain", key = "U", run = function() end }
 hn.command{ id = "steal", title = "Steal", key = "Ctrl+B", run = function() end }
+hn.command{ id = "findall", title = "Find all", key = "Ctrl+Shift+F", run = function() end }
 )", {}, "Keys");
         l.write("a.md", "# T\n\nhello\n");
         AppController c(accepting(l));
@@ -941,6 +979,8 @@ hn.command{ id = "steal", title = "Steal", key = "Ctrl+B", run = function() end 
         QCOMPARE(keys.value("plugin:keys:go"), QKeySequence("Ctrl+Alt+U"));
         QVERIFY(!keys.contains("plugin:keys:plain"));                                // a plugin cannot take plain typing keys
         QVERIFY(!keys.contains("plugin:keys:steal"));                                // built-in bindings win
+        QCOMPARE(keys.value("plugin:keys:findall"), QKeySequence("Ctrl+Shift+F"));
+        QVERIFY(!c.effectiveBindings().contains(QStringLiteral("search-all-notes")));
         auto *s = c.openSticky("a.md");
         auto *w = c.stickyOf("a.md");
         w->show();

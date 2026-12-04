@@ -6,6 +6,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <hn/theme/smart_format.h>
 
 class QFileSystemWatcher;
 
@@ -22,6 +23,7 @@ struct Settings {
     QSize stickySize{360, 300}, stickyMin{260, 180}, organizerSize{900, 640};
     bool reduceMotion = false;
     bool organizerFloating = false;            // windows.organizerFloating: force the organizer floating on Hyprland when no rule does
+    SmartFormatting smartFormatting;
     bool operator==(const Settings &) const = default;
 };
 

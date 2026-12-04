@@ -1,5 +1,19 @@
 # Release notes
 
+## In development — 0.7.0
+
+- Find and replace literal text within the current note, in Visual or Source mode. Preserve formatting and link targets in Visual mode, and keep Replace all in one undo step.
+- Keep library search available as a separate command while Find follows the focused editor.
+- Reflow Find controls in narrow windows and share space with save/recovery actions as keyboard focus moves, so large text remains usable in a compact sticky. Keep the focused Find control in view after resizing.
+- Request Hyprland focus for an already-mapped, verified Organizer on foreground actions. Background presentation stays passive; first-show and unavailable-IPC activation still use Qt.
+- Add opt-in Hyprland IPC diagnostics for connection paths, errors and retries. Normal logging stays quiet.
+- Add opt-in local smart formatting in Visual mode, with Basic, Personalized and Explore modes, Keep/Undo feedback and fixed rules. Recognize bounded structural patterns without AI or storing note text for learning. See [smart formatting](docs/smart-formatting.md) for supported patterns and limits.
+- Keep formatting feedback beneath the passage with a temporary highlight, using a left-aligned footer in small or crowded views. Update placement as later text is typed, and size buttons for the theme’s font, padding and icons so their contents remain visible. In very short stickies, formatting tools and feedback alternate to preserve a readable text line.
+- Add F6 keyboard access to formatting feedback. Escape returns to typing, and list Tab keeps its indentation behavior.
+- Prevent a crash when accepting, undoing or dismissing formatting feedback with the keyboard, or disabling it while a feedback button has focus.
+
+Scoped native and automated checks have passed for the workflows described in [testing.md](docs/testing.md), including feedback actions after a teardown crash fix. The local 0.7.0-1 archive, private app/companion smoke and disposable-profile process compatibility checks passed. System package transactions and full beta acceptance remain open. Version 0.7.0 has not been published.
+
 ## 0.6.0 — 2026-11-12
 
 - Reject notes folders that name a file or sit beneath one, including the default folder. Keep setup open for correction and save relative choices as absolute paths so the same library reopens after restart.
@@ -7,7 +21,7 @@
 - Give setup a themed panel, subtle depth, readable large-text errors, scrolling and full-path tooltips.
 - Scale the Organizer rail and label new notes as “New note”; clarify the Search hint.
 
-Scoped automated and native checks passed, including a separate matching-source forced-Dark probe. Native host Dark-hint behavior and an actual old-process-to-new-process upgrade remain unverified. The local 0.6.0-1 package is verified; the installed package remains 0.5.0-1. The GitHub release entry and signed package assets remain pending. See [testing.md](docs/testing.md) for scope and limits.
+Scoped automated and native checks passed, including a separate matching-source forced-Dark probe. Native host Dark-hint behavior and an actual old-process-to-new-process upgrade remain unverified. The source release and local package checks are historical evidence; they do not describe a current installation. Public release assets have not been published. See [testing.md](docs/testing.md) for scope and limits.
 
 ## 0.5.0 — 2026-11-07
 
@@ -15,7 +29,7 @@ Scoped automated and native checks passed, including a separate matching-source 
 - Track retry receipts and operation status so clients can distinguish an accepted request, an editor change and a completed save.
 - Keep the current search query and filters after Retry, distinguish genuine no-results from an error, and return focus to the editor after moving a sticky note to the Organizer.
 - Fit Assistants connection and guidance panels at large text sizes and in compact Settings windows.
-- Scoped functional acceptance is complete. The installed 0.5.0-1 package passed host-side integrity verification and a private offscreen smoke using the installed app and companion. The smoke used persisted grant fixtures; it did not exercise Settings consent UI or real-profile upgrade preservation. Public release entries and signed assets have not been created. See [testing.md](docs/testing.md) for limits.
+- Scoped functional acceptance and local package checks were recorded for this milestone. The private offscreen smoke used persisted grant fixtures; it did not exercise Settings consent UI or real-profile upgrade preservation. See [testing.md](docs/testing.md) for limits.
 
 ## 0.4.0 — 2026-11-03
 
@@ -26,7 +40,7 @@ Scoped automated and native checks passed, including a separate matching-source 
 - Keep compact Settings focus in the expected page after its selector is used.
 - Keep empty external recovery copies intact and show unresolved recovery failures in a dismissible Organizer notice.
 
-The 0.4.0 tag is pushed. Its GitHub release entry and signed package assets remain pending.
+The 0.4.0 source tag is historical; public release assets were not part of that scoped acceptance.
 
 ## 0.3.0 — 2026-10-24
 
@@ -36,7 +50,7 @@ The 0.4.0 tag is pushed. Its GitHub release entry and signed package assets rema
 - Add read-only Note details with the full title, file path and every tag. In a sticky, Shift+F10 opens the note menu for keyboard access.
 - Explain that Rename file changes the Markdown filename and leaves the heading alone. The confirmation button now says “Rename file”.
 
-The 0.3.0 tag is pushed. Its GitHub release entry and signed package assets remain pending.
+The 0.3.0 source tag is historical; see [testing.md](docs/testing.md) for the checks and limits recorded at the time.
 
 ## 0.2.2
 

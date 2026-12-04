@@ -19,6 +19,8 @@ class QTabBar;
 class QScreen;
 class QShowEvent;
 class QPlainTextEdit;
+class QVBoxLayout;
+class QListWidget;
 
 namespace hn::app {
 
@@ -61,6 +63,11 @@ protected:
     void dragEnterEvent(QDragEnterEvent *e) override;
     void dropEvent(QDropEvent *e) override;
 private:
+    void buildSmartFormattingControls(QVBoxLayout *layout, QWidget *parent);
+    void refreshSmartFormattingControls();
+    void saveSmartFormatting(const hn::theme::SmartFormatting &settings);
+    QComboBox *m_smartMode = nullptr;
+    QListWidget *m_smartRules = nullptr;
     void apply(bool fontEdited = false);
     void syncAppearanceFromController();
     void resizeKeyRows();

@@ -60,6 +60,8 @@ private:
     Qt::Edges edgesAt(const QPoint &p) const;
     void updateChip();
     void updateHeaderLayout();
+    void updateStatusBudget(QWidget *focused = nullptr);
+    bool feedbackAndToolbarFit() const;
     AppController *m_c;
     QPointer<NoteSession> m_session;
     hn::platform::WindowIdentity m_id;

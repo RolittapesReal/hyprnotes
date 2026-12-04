@@ -12,7 +12,7 @@ function toolError(error) {
 function result(value) { return { content: [{ type: 'text', text: JSON.stringify(value) }] }; }
 
 serveStdio(() => {
-  const server = new McpServer({ name: 'hyprnotes', version: '0.6.0' });
+  const server = new McpServer({ name: 'hyprnotes', version: '0.7.0' });
   server.registerTool('get_status', {
     title: 'Get Hyprnotes status',
     description: 'Returns status from the currently running Hyprnotes app.',

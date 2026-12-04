@@ -33,7 +33,8 @@ want = ["usr/bin/hyprnotes", "usr/share/applications/hyprnotes.desktop", "usr/sh
         "usr/share/hyprnotes/examples/mods/uppercase-selection/uppercase_selection.c",
         "usr/include/hyprnotes/mod_api.h", "usr/share/hyprnotes/examples/plugins/word-count/plugin.json",
         "usr/share/doc/hyprnotes/plugins.md", "usr/share/doc/hyprnotes/plugin-api.md", "usr/share/doc/hyprnotes/README.md", "usr/share/doc/hyprnotes/install.md",
-        "usr/share/doc/hyprnotes/assistants.md", "usr/share/licenses/hyprnotes/LICENSE"]
+        "usr/share/doc/hyprnotes/assistants.md", "usr/share/doc/hyprnotes/beta.md",
+        "usr/share/doc/hyprnotes/testing.md", "usr/share/doc/hyprnotes/smart-formatting.md", "usr/share/licenses/hyprnotes/LICENSE"]
 for w in want: check(w in files, f"contains {w}")
 
 manifest = json.loads(data("usr/lib/hyprnotes/mcp/package.json"))

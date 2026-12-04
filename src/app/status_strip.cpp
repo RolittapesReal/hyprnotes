@@ -85,6 +85,12 @@ void StatusStrip::setSession(NoteSession *s) {
     refresh();
 }
 
+void StatusStrip::setHeightBudget(int height) {
+    if (m_heightBudget == height) return;
+    m_heightBudget = height;
+    relayout();
+}
+
 void StatusStrip::flash(const QString &message) {
     m_flash = message;
     m_flashTimer.start();
@@ -172,7 +178,9 @@ void StatusStrip::relayout() {
     if (m_layoutBusy) return;
     m_layoutBusy = true;
     // Keep room for the sticky header and an editor line, even at the 260x180 minimum.
-    const int budget = qMax(40, (parentWidget() ? parentWidget()->height() : 300) - 72);
+    const int budget = m_heightBudget < 0
+        ? qMax(40, (parentWidget() ? parentWidget()->height() : 300) - 72)
+        : qMax(0, m_heightBudget);
     int contentW = width();
     int natural = layoutContent(contentW);
     if (natural + 1 > budget) {
@@ -180,8 +188,10 @@ void StatusStrip::relayout() {
         natural = layoutContent(contentW);
     }
     setFixedHeight(qMin(natural + 1, budget));
-    m_scroll->setGeometry(0, 1, width(), height() - 1);
+    m_scroll->setGeometry(0, 1, width(), qMax(0, height() - 1));
     m_content->resize(contentW, natural);
+    if (QWidget *focused = QApplication::focusWidget(); focused && m_content->isAncestorOf(focused))
+        m_scroll->ensureWidgetVisible(focused, 0, 0);
     m_layoutBusy = false;
 }
 

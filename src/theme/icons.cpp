@@ -19,6 +19,7 @@ const QHash<QString, QString> &paths() {
         {"list-ul", "M6 4h8 M6 8h8 M6 12h8 M2 4h1.5 M2 8h1.5 M2 12h1.5"},
         {"list-ol", "M7 4h7 M7 8h7 M7 12h7 M2.5 3l1-.5V6 M2 10h2v1L2 13h2"},
         {"check", "M2.5 8.5l3.5 3.5 7.5-8"},
+        {"undo", "M5 3L1.5 6.5 5 10 M2 6.5h7a4 4 0 010 8H7"},
         {"quote", "M3 3v10 M6.5 4h7 M6.5 8h7 M6.5 12h4"},
         {"link", "M6.5 9.5l3-3 M7.5 4.5l1-1a2.5 2.5 0 013.5 3.5l-1 1 M8.5 11.5l-1 1A2.5 2.5 0 014 9l1-1"},
         {"close", "M3.5 3.5l9 9 M12.5 3.5l-9 9"},

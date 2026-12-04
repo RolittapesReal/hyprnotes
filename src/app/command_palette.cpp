@@ -55,8 +55,8 @@ CommandPalette::CommandPalette(QWidget *host, const QList<Item> &items, std::fun
     setAccessibleName(tr("Command palette"));
     m_prevFocus = QApplication::focusWidget();
     m_input = new QLineEdit(this);
-    m_input->setPlaceholderText(tr("Type a plugin command"));
-    m_input->setAccessibleName(tr("Search plugin commands"));
+    m_input->setPlaceholderText(tr("Type a command"));
+    m_input->setAccessibleName(tr("Search commands"));
     m_input->setFrame(false);
     restyle();
     connect(ui::themeNotifier(), &ui::ThemeNotifier::changed, this, &CommandPalette::restyle);

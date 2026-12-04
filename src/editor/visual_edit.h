@@ -39,6 +39,10 @@ public:
     QRect checkRect(const QTextBlock &b) const;   // viewport coords of the painted (and clickable) checklist box
     void setRuleColor(const QColor &c) { m_rule = c; viewport()->update(); }   // horizontal rule hairline (theme border)
     std::function<void()> afterTyping;   // additive: called after a plain typed character (not IME, no selection)
+    std::function<void()> afterCompletedInput; // a recorded Return/Enter completes a paragraph/group
+    std::function<void()> afterRealKeyboardTyping; // excludes IME, paste and selection replacement
+    std::function<void(bool)> afterViewportResize; // presentation can follow editor reflow
+    std::function<void()> afterManualFormat; // explicit formatting command completed (never replay)
     std::function<void(QPainter &)> overlayPaint;   // additive: painted on the viewport after everything else
 
 signals:
@@ -49,6 +53,7 @@ signals:
 
 protected:
     bool event(QEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
     void inputMethodEvent(QInputMethodEvent *e) override;

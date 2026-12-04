@@ -3,6 +3,7 @@
 #include "panel_dock.h"
 #include "ui_common.h"
 #include <QCloseEvent>
+#include <QApplication>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -14,6 +15,9 @@
 #include <QVBoxLayout>
 #include <QWindow>
 #include <QScreen>
+#include <QLineEdit>
+#include <QScrollArea>
+#include <QScrollBar>
 
 using namespace hn::platform;
 
@@ -135,6 +139,15 @@ StickyWindow::StickyWindow(AppController *c, NoteSession *s)
     m_status->setSession(s);
     attach();
     updateHeaderLayout();
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) { updateStatusBudget(now); });
+    const auto revealFeedback = [this] {
+        if (!m_session || m_session->editor()->parentWidget() != m_slot) return;
+        if (toolbarShown() && !feedbackAndToolbarFit()) setToolbarShown(false);
+        if (layout()) layout()->activate();
+        updateStatusBudget(QApplication::focusWidget());
+    };
+    connect(s->editor(), &hn::editor::NoteEditor::smartFormattingApplied, this, revealFeedback);
+    connect(s->editor(), &hn::editor::NoteEditor::smartFeedbackFocusRequested, this, revealFeedback);
     c->bindShortcuts(this, [this] { return m_session; });
     auto *help = new QShortcut(QKeySequence(Qt::Key_F1), this);
     connect(help, &QShortcut::activated, this, [this] { m_c->showShortcuts(this); });
@@ -187,6 +200,7 @@ QWidget *StickyWindow::header() const { return m_header; }
 void StickyWindow::attach() {
     if (!m_session || m_session->editor()->parentWidget() == m_slot) return;
     m_slotLay->addWidget(m_session->editor());
+    m_session->editor()->installEventFilter(this);
     m_toolbarLay->addWidget(m_session->toolbar());
     m_session->editor()->show();
     m_session->toolbar()->show();
@@ -194,12 +208,17 @@ void StickyWindow::attach() {
 
 void StickyWindow::detach() {
     if (!m_session) return;
+    const bool ownedEditor = m_session->editor()->parentWidget() == m_slot;
     for (QWidget *w : {static_cast<QWidget *>(m_session->editor()), static_cast<QWidget *>(m_session->toolbar())}) {
         if (w->parentWidget() == m_slot || w->parentWidget() == m_toolbarHost) {
+            w->removeEventFilter(this);
             w->hide();
             w->setParent(nullptr);
         }
     }
+    // Hiding an attached focused editor emits focusChanged; release the old
+    // window's space policy only after that editor has been reparented away.
+    if (ownedEditor) m_session->editor()->setSmartFeedbackSuppressed(false);
 }
 
 void StickyWindow::present(bool focus) {
@@ -221,11 +240,17 @@ void StickyWindow::setToolbarShown(bool on) {
     m_format->setChecked(on);
     m_format->setToolTip(on ? tr("Hide formatting toolbar (Esc)") : tr("Show formatting toolbar"));
     m_toolbarHost->setVisible(on);
+    updateStatusBudget(QApplication::focusWidget());
     if (on) m_fade->play();
     if (auto *ed = m_session->editor(); ed) ed->focusEditor();
 }
 
 bool StickyWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (m_session && watched == m_session->editor()) {
+        if (event->type() == QEvent::LayoutRequest || event->type() == QEvent::ChildAdded
+            || event->type() == QEvent::Show || event->type() == QEvent::Hide || event->type() == QEvent::Resize)
+            QTimer::singleShot(0, this, [this] { updateStatusBudget(QApplication::focusWidget()); });
+    }
     if (watched == m_format && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         if (key->key() == Qt::Key_Space || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
@@ -266,6 +291,61 @@ void StickyWindow::updateHeaderLayout() {
     if (m_panels) m_panels->setVisible(!compact);
     m_windowActions->setVisible(compact);
     if (auto *layout = m_header->layout()) { layout->invalidate(); layout->activate(); }
+    updateStatusBudget(QApplication::focusWidget());
+}
+
+bool StickyWindow::feedbackAndToolbarFit() const {
+    if (!m_session || !layout()) return true;
+    auto *editor = m_session->editor();
+    auto *feedback = editor->findChild<QWidget *>(QStringLiteral("smartFormattingFeedback"));
+    if (!feedback) return true;
+    const auto margins = layout()->contentsMargins();
+    const int available = height() - margins.top() - margins.bottom() - m_header->height();
+    const int line = qMax(editor->activeEdit()->fontMetrics().height() + 4, editor->activeEdit()->minimumSizeHint().height());
+    const int spacing = editor->layout() ? qMax(0, editor->layout()->spacing()) : 0;
+    return available >= qMax(m_toolbarHost->height(), m_toolbarHost->sizeHint().height())
+        + feedback->sizeHint().height() + line + spacing;
+}
+
+void StickyWindow::updateStatusBudget(QWidget *focused) {
+    if (!m_status || !m_header || !m_session || !layout()) return;
+    auto *editor = m_session->editor();
+    if (editor->parentWidget() != m_slot) return;
+    editor->setSmartFeedbackSuppressed(toolbarShown() && !feedbackAndToolbarFit());
+    const auto margins = layout()->contentsMargins();
+    const int available = qMax(0, height() - margins.top() - margins.bottom() - m_header->height()
+        - (m_toolbarHost->isVisible() ? m_toolbarHost->height() : 0));
+    QWidget *edit = editor->activeEdit();
+    const int editorLine = qMax(edit->fontMetrics().height() + 4, edit->minimumSizeHint().height());
+    int budget = -1;
+    QWidget *bar = editor->findChild<QWidget *>(QStringLiteral("findBar"));
+    QWidget *smartBar = editor->findChild<QWidget *>(QStringLiteral("smartFormattingFeedback"));
+    if (smartBar && smartBar->isVisible() && !(focused && m_status->isAncestorOf(focused))) {
+        const int spacing = editor->layout() ? qMax(0, editor->layout()->spacing()) : 0;
+        budget = qMax(0, available - smartBar->sizeHint().height() - editorLine - spacing);
+    } else if (bar && bar->isVisible() && focused && bar->isAncestorOf(focused)) {
+        auto *scroll = bar->findChild<QScrollArea *>(QStringLiteral("findScroll"));
+        if (scroll && editor->layout() && bar->layout()) {
+            const int controlHeight = qMax(focused->height(), focused->sizeHint().height());
+            const auto barMargins = bar->layout()->contentsMargins();
+            const int scrollFrame = 2 * scroll->frameWidth();
+            const int horizontalBar = scroll->horizontalScrollBar()->isVisible()
+                ? scroll->horizontalScrollBar()->sizeHint().height() : 0;
+            const int editorSpacing = editor->layout()->spacing() > 0 ? editor->layout()->spacing() : 0;
+            const int reserve = barMargins.top() + barMargins.bottom() + scrollFrame + horizontalBar
+                + controlHeight + editorLine + editorSpacing;
+            budget = qMax(0, available - reserve);
+        }
+    } else if (bar && bar->isVisible() && focused && m_status->isAncestorOf(focused)) {
+        const int controlHeight = qMax(focused->height(), focused->sizeHint().height());
+        budget = qMin(available, controlHeight + 3);
+    } else if (focused) {
+        if (focused == edit || edit->isAncestorOf(focused)) {
+            budget = qMax(0, available - editorLine);
+        }
+    }
+    if (budget >= 0) budget = qMin(budget, available);
+    m_status->setHeightBudget(budget);
 }
 
 void StickyWindow::refreshTitle() {
@@ -326,6 +406,7 @@ void StickyWindow::resizeEvent(QResizeEvent *e) {
     QWidget::resizeEvent(e);
     if (m_popup) { m_popup->close(); m_popup = nullptr; }
     updateChip();
+    updateStatusBudget(QApplication::focusWidget());
     if (isVisible()) m_c->stickyGeometryChanged(m_session->rel());
 }
 void StickyWindow::moveEvent(QMoveEvent *e) {

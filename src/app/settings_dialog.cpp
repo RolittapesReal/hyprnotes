@@ -312,6 +312,7 @@ SettingsDialog::SettingsDialog(AppController *c, QWidget *parent) : QDialog(pare
     m_note->hide();
     lay->addWidget(m_note);
     connect(m_c, &AppController::readAccessChanged, this, &SettingsDialog::refreshAssistantsAccess);
+    connect(m_c, &AppController::smartFormattingChanged, this, &SettingsDialog::refreshSmartFormattingControls);
     refreshAssistantsAccess();
     auto *footer = new QDialogButtonBox(QDialogButtonBox::Close, this);
     footer->setContentsMargins(24, 8, 24, 16);
@@ -512,6 +513,7 @@ QWidget *SettingsDialog::tabNotes() {
     row->addWidget(browse);
     l->addLayout(row);
     l->addWidget(hint(tr("Plain .md files. Changing the folder takes effect immediately when no notes are open; otherwise after a restart."), w));
+    buildSmartFormattingControls(l, w);
     l->addStretch(1);
     connect(m_folder, &QLineEdit::editingFinished, this, [this] { apply(); });
     connect(browse, &QPushButton::clicked, this, [this] {
@@ -568,7 +570,7 @@ QWidget *SettingsDialog::tabKeys() {
     m_keys->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     connect(m_keys->horizontalHeader(), &QHeaderView::sectionResized, this, [this] { resizeKeyRows(); });
     m_keys->setSelectionMode(QAbstractItemView::NoSelection);
-    const auto kb = m_c->settings().keybindings;
+    const auto kb = m_c->effectiveBindings();
     auto addRow = [&](const QString &id, const QString &label, const QKeySequence &ks, const QString &pluginDefault) {
         const int r = m_keys->rowCount();
         m_keys->insertRow(r);
@@ -586,7 +588,7 @@ QWidget *SettingsDialog::tabKeys() {
         m_keys->setCellWidget(r, 1, ed);
         connect(ed, &QKeySequenceEdit::editingFinished, this, [this] { apply(); });
     };
-    for (const auto &a : ui::actionNames()) addRow(a.first, tr(a.second.toUtf8().constData()), kb.contains(a.first) ? kb.value(a.first) : ui::defaultKey(a.first), {});
+    for (const auto &a : ui::actionNames()) addRow(a.first, tr(a.second.toUtf8().constData()), kb.value(a.first), {});
     if (m_c->plugins().active()) {   // plugin commands share the same keybinding system
         const auto pk = m_c->plugins().pluginKeys();
         for (const auto &a : m_c->plugins().commands())

@@ -1,11 +1,14 @@
 #include "hn/platform/hyprland_ipc.h"
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLoggingCategory>
 #include <QPointer>
 #include <QRegularExpression>
 #include <memory>
 
 namespace hn::platform {
+
+Q_LOGGING_CATEGORY(lcHyprlandIpc, "hn.platform.hyprland.ipc", QtWarningMsg)
 
 namespace {
 // ---- the ONE place with Hyprland-version-specific strings (0.56.2, Lua dispatchers) ----
@@ -15,6 +18,7 @@ struct HyprSyntax {
     return "/dispatch hl.dsp.window.float({" + win(w) + ",action='" + (on ? "on" : "off") + "'})"; }
   static QByteArray pin(const WindowRef& w, bool on) {
     return "/dispatch hl.dsp.window.pin({" + win(w) + ",action='" + (on ? "on" : "off") + "'})"; }
+  static QByteArray focus(const WindowRef& w) { return "/dispatch hl.dsp.focus({" + win(w) + "})"; }
   static QByteArray resize(const WindowRef& w, int x, int y) {
     return "/dispatch hl.dsp.window.resize({" + win(w) + ",x=" + QByteArray::number(x) + ",y=" + QByteArray::number(y) + ",exact=true})"; }
   static QByteArray move(const WindowRef& w, int x, int y) {
@@ -52,11 +56,21 @@ bool parseHyprEventLine(const QByteArray& raw, HyprEventLine* out) {
 
 HyprPaths HyprPaths::fromEnv() {
   const QString rt = qEnvironmentVariable("XDG_RUNTIME_DIR"), sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
-  if (rt.isEmpty() || sig.isEmpty()) return {};
-  return inDir(rt + "/hypr/" + sig);
+  if (rt.isEmpty() || sig.isEmpty()) {
+    qCDebug(lcHyprlandIpc) << "Hyprland IPC endpoints not resolved: runtime present" << !rt.isEmpty()
+                           << "instance signature present" << !sig.isEmpty();
+    return {};
+  }
+  const HyprPaths paths = inDir(rt + "/hypr/" + sig);
+  qCDebug(lcHyprlandIpc) << "Resolved Hyprland IPC endpoints: request" << paths.request << "event" << paths.event;
+  return paths;
 }
 
 HyprlandIpc::HyprlandIpc(HyprPaths p, QObject* parent) : QObject(parent), m_paths(std::move(p)) {
+  if (m_paths.valid())
+    qCDebug(lcHyprlandIpc) << "Hyprland IPC endpoints: request" << m_paths.request << "event" << m_paths.event;
+  else
+    qCDebug(lcHyprlandIpc) << "Hyprland IPC endpoints unavailable";
   m_backoff.setSingleShot(true);
   connect(&m_backoff, &QTimer::timeout, this, &HyprlandIpc::openEventSocket);
   m_coalesce.setSingleShot(true);
@@ -69,7 +83,8 @@ HyprlandIpc::HyprlandIpc(HyprPaths p, QObject* parent) : QObject(parent), m_path
 HyprlandIpc::~HyprlandIpc() { stop(); }
 
 void HyprlandIpc::start() {
-  if (m_running || !available()) return;
+  if (m_running) return;
+  if (!available()) { qCDebug(lcHyprlandIpc) << "Hyprland IPC not started: endpoints unavailable"; return; }
   m_running = true;
   openEventSocket();
 }
@@ -83,11 +98,13 @@ void HyprlandIpc::stop() {
 
 void HyprlandIpc::openEventSocket() {
   if (!m_running) return;
+  qCDebug(lcHyprlandIpc) << "Hyprland event socket connect attempt:" << m_paths.event;
   m_event = new QLocalSocket(this);
   connect(m_event, &QLocalSocket::connected, this, [this] {
     m_connected = true;
     m_backoffMs = 100;
     ++m_generation;
+    qCDebug(lcHyprlandIpc) << "Hyprland event socket connected:" << m_paths.event << "generation" << m_generation;
     const bool re = m_everConnected;
     m_everConnected = true;
     emit connectionChanged(true);
@@ -95,7 +112,12 @@ void HyprlandIpc::openEventSocket() {
   });
   connect(m_event, &QLocalSocket::readyRead, this, &HyprlandIpc::onEventData);
   connect(m_event, &QLocalSocket::disconnected, this, &HyprlandIpc::onEventLost);
-  connect(m_event, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) { onEventLost(); });
+  connect(m_event, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError error) {
+    if (m_event)
+      qCDebug(lcHyprlandIpc) << "Hyprland event socket error:" << m_paths.event
+                             << "code" << int(error) << m_event->errorString();
+    onEventLost();
+  });
   m_event->connectToServer(m_paths.event);
 }
 
@@ -104,10 +126,12 @@ void HyprlandIpc::onEventLost() {
   m_event->disconnect(this);
   m_event->deleteLater();
   m_event = nullptr;
+  qCDebug(lcHyprlandIpc) << "Hyprland event socket lost:" << m_paths.event;
   m_evBuf.clear();
   m_discardingEvent = false;
   if (m_connected) { m_connected = false; emit connectionChanged(false); }
   if (!m_running) return;
+  qCDebug(lcHyprlandIpc) << "Hyprland event socket retry in" << m_backoffMs << "ms";
   m_backoff.start(m_backoffMs);              // bounded exponential backoff, 100ms .. 5s
   m_backoffMs = qMin(m_backoffMs * 2, 5000);
 }
@@ -274,6 +298,7 @@ void HyprlandIpc::dispatchWindow(const WindowRef& w, const QByteArray& cmd, Repl
 }
 void HyprlandIpc::setFloating(const WindowRef& w, bool on, ReplyFn cb) { dispatchWindow(w, HyprSyntax::float_(w, on), std::move(cb)); }
 void HyprlandIpc::setPinned(const WindowRef& w, bool on, ReplyFn cb) { dispatchWindow(w, HyprSyntax::pin(w, on), std::move(cb)); }
+void HyprlandIpc::focusWindow(const WindowRef& w, ReplyFn cb) { dispatchWindow(w, HyprSyntax::focus(w), std::move(cb)); }
 void HyprlandIpc::resizeExact(const WindowRef& w, int x, int y, ReplyFn cb) { dispatchWindow(w, HyprSyntax::resize(w, x, y), std::move(cb)); }
 void HyprlandIpc::moveExact(const WindowRef& w, int x, int y, ReplyFn cb) { dispatchWindow(w, HyprSyntax::move(w, x, y), std::move(cb)); }
 void HyprlandIpc::moveToWorkspace(const WindowRef& w, int ws, ReplyFn cb) { dispatchWindow(w, HyprSyntax::toWorkspace(w, ws), std::move(cb)); }

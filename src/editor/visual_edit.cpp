@@ -3,6 +3,7 @@
 #include "md_io.h"
 
 #include <QApplication>
+#include <QResizeEvent>
 #include <QClipboard>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
@@ -37,6 +38,18 @@ void fixMargin(QTextBlockFormat &bf, bool inList)
     if (m) bf.setLeftMargin(m); else bf.clearProperty(QTextFormat::BlockLeftMargin);
 }
 int listIndent(const QTextBlock &b) { return b.textList() ? b.textList()->format().indent() : 0; }
+int textIndentLevel(const QTextBlock &b)
+{
+    int units = 0;
+    const QString text = b.text();
+    for (QChar ch : text) {
+        if (ch == QLatin1Char(' ')) ++units;
+        else if (ch == QLatin1Char('\t')) units += 2;
+        else break;
+        if (units >= 8) break;
+    }
+    return qMin(3, units / 2); // bounded to four rendered list levels
+}
 bool orderedStyle(QTextListFormat::Style s)
 {
     return s == QTextListFormat::ListDecimal || s == QTextListFormat::ListLowerAlpha || s == QTextListFormat::ListUpperAlpha
@@ -166,6 +179,12 @@ void VisualEdit::setStyleContext(const QString &body, const QString &mono, qreal
     m_link = link;
 }
 
+void VisualEdit::resizeEvent(QResizeEvent *event)
+{
+    QTextEdit::resizeEvent(event);
+    if (afterViewportResize) afterViewportResize(event->size().height() < event->oldSize().height());
+}
+
 bool VisualEdit::event(QEvent *ev)
 {
     if (ev->type() == QEvent::KeyPress) {
@@ -213,14 +232,18 @@ void VisualEdit::toggleInline(InlineStyle s)
         QTextCharFormat f = currentCharFormat();
         applyInline(f, s, !hasInline(f, s), m_mono);
         m_rec->history().breakMerge();
-        auto sc = m_rec->begin(TxKind::Format, WindowMode::Selection);
-        setCurrentCharFormat(f);
+        {
+            auto sc = m_rec->begin(TxKind::Format, WindowMode::Selection);
+            setCurrentCharFormat(f);
+        }
         return;
     }
     const int a = c.selectionStart(), b = c.selectionEnd();
     const bool all = allHave(document(), a, b, s);
-    auto sc = m_rec->begin(TxKind::Format, WindowMode::Selection);
-    modifyRange(document(), a, b, [&](QTextCharFormat &f) { applyInline(f, s, !all, m_mono); });
+    {
+        auto sc = m_rec->begin(TxKind::Format, WindowMode::Selection);
+        modifyRange(document(), a, b, [&](QTextCharFormat &f) { applyInline(f, s, !all, m_mono); });
+    }
 }
 
 BlockStyle VisualEdit::blockStyle() const { return blockStyleOf(textCursor().block()); }
@@ -284,8 +307,10 @@ void VisualEdit::styleBlock(const QTextBlock &blk, BlockStyle s)
 void VisualEdit::setBlockStyle(BlockStyle s)
 {
     auto blocks = selectedBlocks();
-    auto sc = m_rec->begin(TxKind::Format, WindowMode::Selection);
-    for (const auto &b : blocks) if (!isRule(b)) styleBlock(b, s);
+    {
+        auto sc = m_rec->begin(TxKind::Format, WindowMode::Selection);
+        for (const auto &b : blocks) if (!isRule(b)) styleBlock(b, s);
+    }
 }
 
 void VisualEdit::applyList(QList<QTextBlock> blocks, ListKind kind, int start)
@@ -304,9 +329,14 @@ void VisualEdit::applyList(QList<QTextBlock> blocks, ListKind kind, int start)
     const auto st = kind == ListKind::Ordered ? QTextListFormat::ListDecimal : QTextListFormat::ListDisc;
     QTextList *cur = nullptr;
     const QTextBlock prev = blocks.first().previous();
+    int previousIndent = prev.isValid() && prev.textList() ? listIndent(prev) : 0;
     for (const auto &b : blocks) {
         if (isCode(b) || isRule(b)) continue;
-        const int indent = b.textList() ? listIndent(b) : 1;
+        int indent = b.textList() ? listIndent(b) : 1 + textIndentLevel(b);
+        if (!b.textList()) {
+            if (previousIndent == 0) indent = 1;
+            else indent = qMin(indent, previousIndent + 1);
+        }
         const MT oldMarker = b.blockFormat().marker();
         if (auto *l = b.textList()) l->remove(b);
         QTextListFormat lf;
@@ -322,6 +352,7 @@ void VisualEdit::applyList(QList<QTextBlock> blocks, ListKind kind, int start)
         if (bf.hasProperty(kContProp)) { bf.clearProperty(kContProp); fixMargin(bf, true); }   // becomes a list item itself
         bf.setMarker(kind == ListKind::Check ? (oldMarker == MT::NoMarker ? MT::Unchecked : oldMarker) : MT::NoMarker);
         QTextCursor(b).setBlockFormat(bf);
+        previousIndent = indent;
     }
 }
 
@@ -332,8 +363,10 @@ void VisualEdit::toggleList(ListKind k)
     if (blocks.isEmpty()) return;
     bool all = true;
     for (const auto &b : blocks) all = all && listKindOf(b) == k;
-    auto sc = m_rec->begin(TxKind::Format, WindowMode::Selection);
-    applyList(blocks, all ? ListKind::None : k);
+    {
+        auto sc = m_rec->begin(TxKind::Format, WindowMode::Selection);
+        applyList(blocks, all ? ListKind::None : k);
+    }
 }
 
 bool VisualEdit::toggleCheck(const QTextBlock &b)
@@ -566,8 +599,8 @@ void VisualEdit::keyPressEvent(QKeyEvent *e)
 {
     if (e->matches(QKeySequence::Undo)) { emit undoRequested(); return; }
     if (e->matches(QKeySequence::Redo) || (e->key() == Qt::Key_Y && e->modifiers() == Qt::ControlModifier)) { emit redoRequested(); return; }
-    if (e->matches(QKeySequence::Bold)) { toggleInline(InlineStyle::Bold); return; }
-    if (e->matches(QKeySequence::Italic)) { toggleInline(InlineStyle::Italic); return; }
+    if (e->matches(QKeySequence::Bold)) { toggleInline(InlineStyle::Bold); if (afterManualFormat) afterManualFormat(); return; }
+    if (e->matches(QKeySequence::Italic)) { toggleInline(InlineStyle::Italic); if (afterManualFormat) afterManualFormat(); return; }
     if (e->key() == Qt::Key_K && e->modifiers() == Qt::ControlModifier) { emit linkRequested(); return; }
     if (guardRule(e)) return;
     if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
@@ -578,7 +611,10 @@ void VisualEdit::keyPressEvent(QKeyEvent *e)
             }
             return;
         }
-        handleEnter(e->modifiers() & Qt::ShiftModifier);
+        const bool shift = e->modifiers() & Qt::ShiftModifier;
+        const bool hadSelection = textCursor().hasSelection();
+        handleEnter(shift);
+        if (!shift && !m_preedit && !hadSelection && !textCursor().hasSelection() && afterCompletedInput) afterCompletedInput();
         e->accept();
         return;
     }
@@ -586,6 +622,7 @@ void VisualEdit::keyPressEvent(QKeyEvent *e)
         e->ignore();   // outside lists Tab keeps focus navigation; never inserts a tab character
         return;
     }
+    const bool hadSelection = textCursor().hasSelection();
     TxKind kind = TxKind::Structure;
     bool edits = true;
     if (e->matches(QKeySequence::Cut)) kind = TxKind::Cut;
@@ -603,6 +640,7 @@ void VisualEdit::keyPressEvent(QKeyEvent *e)
         const QChar ch = e->text().at(0);
         if (ch == QLatin1Char(' ')) tryBlockShortcut();
         else if (QStringLiteral("*_~`").contains(ch)) tryInlineShortcut();
+        if (!hadSelection && afterRealKeyboardTyping) afterRealKeyboardTyping();
         if (afterTyping) afterTyping();
     }
 }

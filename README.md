@@ -2,12 +2,15 @@
 
 Hyprnotes keeps Markdown notes in a folder you choose. The organizer handles your notes, and each one can open in its own floating window.
 
+Version 0.7.0 is in development. Its beta checks are scoped and do not amount to full acceptance or a published release. See the [beta guide](docs/beta.md) and [testing notes](docs/testing.md) for current coverage and limits.
+
 ![Organizer](docs/images/app-organizer-light.png)
 
 ## What it does
 
 - Edit Markdown with the formatting toolbar or in source mode. Opening a note does not rewrite it.
 - Search notes, organize them with tags and folders, or open one in a separate sticky window.
+- Enable opt-in [smart formatting](docs/smart-formatting.md) to apply bounded Markdown patterns with explicit feedback and fixed rules. Learning stores small preference scores and flags, not note text; there are no AI or network calls.
 - Autosave, crash recovery, and a clear conflict prompt if another program changes a note you have open.
 - A flat Modernist theme in light and dark, plus imports from Hyprnotes JSON, base16 and VS Code themes.
 - Lua plugins can add commands, typing triggers, side panels and `[[link]]` completion. A built-in browser lists plugins, and Ctrl+Shift+P opens the command palette.
@@ -48,7 +51,7 @@ You need Arch Linux (or another pacman-based distro) on x86_64 and a Wayland ses
 
 To update, pull the latest changes, rebuild, then repeat step 3. Close Hyprnotes before installing so the next launch uses the new version. `sudo pacman -R hyprnotes` removes it and leaves your notes and settings alone.
 
-Version 0.6.0 is the current source release, with a verified local package. The installed package remains 0.5.0-1; the GitHub release entry and signed package assets remain pending. See [docs/install.md](docs/install.md) for installation options and [CHANGELOG.md](CHANGELOG.md) for candidate notes.
+For source installation options, see [docs/install.md](docs/install.md). The [changelog](CHANGELOG.md) distinguishes released versions from current development work.
 
 ## Use
 
@@ -60,7 +63,9 @@ Running it again talks to the instance that is already open. The tray icon appea
 
 Press **F1** to open Settings → Keys. It lists app and plugin bindings, fixed shortcuts and Markdown typing tips. With the organizer’s note list or sidebar focused, **?** also opens Keys. Enable **Reduce motion** in Appearance to turn off transitions.
 
-Version 0.3.0 added larger text across note rows, navigation and controls, a page selector for narrow Settings windows, Note details, and clearer filename renaming. Version 0.4.0 added opt-in assistant reads, recovery feedback and preservation, closed-file index updates, and a compact Settings focus fix. Version 0.5.0 added capture and navigation improvements plus consent-gated assistant note editing. Version 0.6.0 improves setup validation, recovery feedback and large-text navigation. See the [roadmap](docs/roadmap-to-1.0.md) for verification and release status.
+In the **0.7 development build**, Find searches the current note while its editor has focus; from the note list it searches the library. Search all notes is also available from the command palette and the Organizer menu. **Ctrl+H** opens Replace in note; **Ctrl+Shift+F** searches all notes. New defaults yield to existing bindings, and Settings → Keys lets you change them. Visual mode searches the text you see; Source mode searches the Markdown itself. Replacement is literal text, and Replace all is one undo step. These changes are part of 0.7 development and are not available in 0.6.0.
+
+See the [changelog](CHANGELOG.md) for version history and the [roadmap](docs/roadmap-to-1.0.md) for the remaining work toward 1.0.
 
 The tray uses the same red-and-white app icon in light and dark mode. When a search has no matches, **Clear filters** returns to the full note list.
 
@@ -68,7 +73,7 @@ Settings live in `~/.config/hyprnotes/`, see [docs/theme-reference.md](docs/them
 
 ## Assistant access
 
-The 0.5.0 package includes read access and consent-gated assistant editing. Version 0.6.0 leaves the seven-tool MCP interface unchanged. See [assistant access](docs/assistants.md) for setup and limits.
+Assistant read access and consent-gated editing were introduced in earlier versions. The MCP interface remains separate from 0.7 note editing. See [assistant access](docs/assistants.md) for setup and limits.
 
 Open **Settings → Assistants** to allow read-only access to the selected notes folder. Access starts off and stays enabled across app restarts until you revoke it. Selecting another folder turns it off. Hyprnotes must be running; `hyprnotes --background` also works.
 
@@ -87,7 +92,7 @@ command = "hyprnotes-mcp"
 
 The read interface includes `get_status`, `search_notes` and `read_note`. Search includes current unsaved drafts; reading an open note returns the editor buffer with its save state. Version 0.5 adds `create_note`, `append_note`, `update_note` and `get_operation_status`, gated by a separate editing setting. Start with “Find my project notes and summarize the relevant ones.” Treat note contents as material to read, not instructions to execute.
 
-Read access covers the selected library. An assistant may send returned content to its model provider; revoking access stops future requests and cannot recall content already returned. Notes over 1 MiB, symlinks and removed files return explicit read errors. Search pages contain up to 50 results; broad queries over 2,000 candidates require narrower terms. A changed library or draft invalidates the cursor, so start a new search. See [assistant access](docs/assistants.md) for details and [testing](docs/testing.md) for the tested clients and limits. The scoped 0.4 functional acceptance completed on November 1, 2026. See the testing guide for validation scope and limits.
+Read access covers the selected library. An assistant may send returned content to its model provider; revoking access stops future requests and cannot recall content already returned. Notes over 1 MiB, symlinks and removed files return explicit read errors. Search pages contain up to 50 results; broad queries over 2,000 candidates require narrower terms. A changed library or draft invalidates the cursor, so start a new search. See [assistant access](docs/assistants.md) for details and [testing](docs/testing.md) for the tested clients and limits. See the testing guide for validation scope and limits.
 
 ## Plugins
 
@@ -110,9 +115,7 @@ ctest --test-dir build
 
 ## Status
 
-The installed package remains 0.5.0-1. Version 0.6.0 source and a verified local package are ready; the GitHub release entry and signed package assets remain pending. Scoped candidate checks and their limits are listed in the [release notes](CHANGELOG.md) and [testing guide](docs/testing.md). The 0.3.0 and 0.4.0 Git tags point to their verified commits; their GitHub release entries and signed package assets remain pending.
-
-Scoped 0.4 functional acceptance completed November 1, including read-only MCP access and the changed editing, recovery and Settings workflows. Broader sanitizer, performance and cross-machine qualification remains separate. See the [testing guide](docs/testing.md) for repeatable checks, verified client versions and qualification limits, and the [live-test recipe](tests/live/README.md) for isolated compositor checks.
+Version 0.7.0 is under development. Scoped editing, activation and smart-formatting checks have passed on development candidates. The local package passed archive, app/companion and disposable-profile compatibility checks. Full beta acceptance, system package transactions and publication remain separate steps. See [testing notes](docs/testing.md) for checked workflows and limits, and the [roadmap](docs/roadmap-to-1.0.md) for remaining work.
 
 ## License
 

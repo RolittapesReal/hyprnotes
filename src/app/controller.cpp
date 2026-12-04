@@ -581,6 +581,11 @@ void AppController::migrateLegacyPrefs(bool haveConfig) {
 
 void AppController::applySettings(const Settings &s0, const AppPrefs &p) {
     Settings s = s0;
+    QString smartError;
+    if (!validateSmartFormatting(s.smartFormatting, &smartError)) {
+        emit errorOccurred(tr("Smart formatting: %1").arg(smartError));
+        return;
+    }
     if (p.fontSize != m_settings.fontSize && s0.fontSize == m_settings.fontSize) s.fontSize = p.fontSize;   // legacy AppPrefs path
     const bool folderChanged = QDir::cleanPath(s.notesFolder) != m_repo->root();
     const bool configuredFolderChanged = QDir::cleanPath(s.notesFolder) != QDir::cleanPath(m_settings.notesFolder);
@@ -598,6 +603,11 @@ void AppController::applySettings(const Settings &s0, const AppPrefs &p) {
     if (m_tray && old.trayEnabled != s.trayEnabled) m_tray->setEnabled(s.trayEnabled, organizerHidden);
     if (old.colorScheme != s.colorScheme || old.theme != s.theme || old.reduceMotion != s.reduceMotion || prefsChanged) applyThemeNow();
     if (old.keybindings != s.keybindings) rebindShortcuts();
+    if (old.smartFormatting != s.smartFormatting) {
+        applySmartFormattingToSessions();
+        if (old.smartFormatting.mode != s.smartFormatting.mode || old.smartFormatting.rules != s.smartFormatting.rules)
+            emit smartFormattingChanged();
+    }
     if (folderChanged) {
         QString why;
         if (!setNotesFolder(s.notesFolder, &why)) emit errorOccurred(why);
@@ -638,6 +648,10 @@ void AppController::onConfigChanged() {
     if (QDir::cleanPath(s.notesFolder) != QDir::cleanPath(old.notesFolder))
         revokeReadAccessForLibraryChange();
     m_settings = s;
+    if (old.smartFormatting != s.smartFormatting) {
+        applySmartFormattingToSessions();
+        emit smartFormattingChanged();
+    }
     if (m_tray && old.trayEnabled != s.trayEnabled) m_tray->setEnabled(s.trayEnabled, m_organizer && !m_organizer->isVisible());
     applyThemeNow();
     rebindShortcuts();
@@ -715,6 +729,9 @@ NoteSession *AppController::createSession(const QString &rel) {
     connect(s, &NoteSession::removedWhileClean, this, [this](const QString &r) { closeNote(r, true); emit notesChanged(); });
     connect(s->editor(), &hn::editor::NoteEditor::linkActivated, this, [this, s](const QUrl &u) { onLink(s->rel(), u); });
     m_sessions.insert(rel, s);
+    s->editor()->setSmartFormatting(m_settings.smartFormatting, m_smartFormattingGeneration);
+    connect(s->editor(), &hn::editor::NoteEditor::smartFormattingFeedback,
+            this, &AppController::acceptSmartFormattingFeedback);
     m_plugins->attach(s);   // events, pre_save, triggers, toolbar buttons; no-op while no plugin is enabled
     emit noteOpened(rel);
     return s;
@@ -908,6 +925,21 @@ void AppController::showOrganizer(bool focus) {
     ensureOrganizer();
     m_organizer->setRecoveryNotice(recoveryFeedbackText());
     m_organizer->present(focus);
+}
+
+void AppController::focusOrganizerWindow() {
+    if (!m_ipc || !m_organizer || !m_organizer->isVisible()) return;
+    const auto it = m_refs.constFind(m_organizer->token());
+    if (it == m_refs.cend()) return;
+    if (!m_ipc->connected() || it->generation != m_ipc->generation()) {
+        m_refs.remove(it.key());
+        return;
+    }
+    m_ipc->focusWindow(it.value());
+}
+
+void AppController::forgetOrganizerWindow(const QString &token) {
+    m_refs.remove(token);
 }
 
 void AppController::toggleOrganizer() {
@@ -1135,6 +1167,9 @@ void AppController::populateNoteMenu(QMenu *menu, const QString &rel, bool withD
             }
         }
     }
+    const QKeySequence searchAllKey = effectiveBindings().value(QStringLiteral("search-all-notes"));
+    const QString searchAllLabel = tr("Search all notes") + (searchAllKey.isEmpty() ? QString() : QStringLiteral("\t") + searchAllKey.toString(QKeySequence::NativeText));
+    connect(menu->addAction(searchAllLabel), &QAction::triggered, this, [this] { showOrganizer(true); m_organizer->focusSearch(); });
     auto *help = menu->addAction(tr("Keyboard shortcuts\tF1"));
     connect(help, &QAction::triggered, this, [this] {
         if (QWidget *w = QApplication::activeWindow()) showShortcuts(w);
@@ -1414,7 +1449,13 @@ void AppController::applyClients(const QVector<HyprClient> &clients, const QVect
     const QString appId = QGuiApplication::desktopFileName().isEmpty() ? QStringLiteral("hyprnotes") : QGuiApplication::desktopFileName();
     const auto mine = resolveClients(clients, QCoreApplication::applicationPid(), appId);
     bool changed = false;
-    if (m_organizer && mine.contains(m_organizer->token())) {
+    if (m_organizer) {
+        const QString token = m_organizer->token();
+        const auto it = mine.constFind(token);
+        if (m_organizer->isVisible() && it != mine.cend() && it->mapped) m_refs.insert(token, it->ref);
+        else m_refs.remove(token);
+    }
+    if (m_organizer && mine.contains(m_organizer->token()) && mine[m_organizer->token()].mapped) {
         const QString token = m_organizer->token();
         const HyprClient &organizer = mine[token];
         if (m_settings.organizerFloating)
@@ -1575,11 +1616,23 @@ void AppController::runAction(const QString &id, NoteSession *s, QWidget *host) 
         return;
     }
     if (id == "toggle-organizer") { toggleOrganizer(); return; }
-    if (id == "search") { showOrganizer(true); m_organizer->focusSearch(); return; }
+    const auto noteHasFocus = [s] {
+        QWidget *focus = QApplication::focusWidget();
+        return s && focus && (focus == s->editor() || s->editor()->isAncestorOf(focus));
+    };
+    if (id == "search") {
+        if (noteHasFocus()) s->editor()->showFind();
+        else { showOrganizer(true); m_organizer->focusSearch(); }
+        return;
+    }
+    if (id == "replace") { if (noteHasFocus()) s->editor()->showFind(true); return; }
+    if (id == "search-all-notes") { showOrganizer(true); m_organizer->focusSearch(); return; }
     if (id == "command-palette") { showPalette(host, s); return; }
     if (id.startsWith(QLatin1String("plugin:"))) { m_plugins->runQualified(id.mid(7), s); return; }
     if (!s) return;
     NoteEditor *ed = s->editor();
+    bool handled = true;
+    ed->runUserFormatting([&] {
     if (id == "toggle-source") ed->setMode(ed->mode() == Mode::Visual ? Mode::Source : Mode::Visual);
     else if (id == "bold") ed->toggleInline(InlineStyle::Bold);
     else if (id == "italic") ed->toggleInline(InlineStyle::Italic);
@@ -1591,7 +1644,9 @@ void AppController::runAction(const QString &id, NoteSession *s, QWidget *host) 
     else if (id == "list-ul") ed->toggleList(ListKind::Bullet);
     else if (id == "list-ol") ed->toggleList(ListKind::Ordered);
     else if (id == "check") ed->toggleList(ListKind::Check);
-    else return;
+    else handled = false;
+    });
+    if (!handled) return;
     ed->focusEditor();
 }
 
@@ -1651,6 +1706,17 @@ QKeySequence AppController::paletteKey() const {
 QMap<QString, QKeySequence> AppController::effectiveBindings() const {
     QMap<QString, QKeySequence> kb = m_settings.keybindings;
     if (!kb.contains("command-palette")) kb.insert("command-palette", ui::defaultKey("command-palette"));
+    const auto hasConflict = [this, &kb](const QKeySequence &candidate) {
+        bool conflict = false;
+        for (auto it = kb.cbegin(); it != kb.cend(); ++it) conflict |= !it.value().isEmpty() && it.value() == candidate;
+        if (m_plugins) for (const auto &key : m_plugins->pluginKeys()) conflict |= !key.isEmpty() && key == candidate;
+        return conflict;
+    };
+    for (const QString &id : {QStringLiteral("replace"), QStringLiteral("search-all-notes")})
+        if (!kb.contains(id)) {
+            const QKeySequence candidate = ui::defaultKey(id);
+            if (!candidate.isEmpty() && !hasConflict(candidate)) kb.insert(id, candidate);
+        }
     return kb;
 }
 
@@ -1662,16 +1728,35 @@ void AppController::showPalette(QWidget *host, NoteSession *s) {
     if (!host) host = QApplication::activeWindow();
     if (!host) return;
     QList<CommandPalette::Item> items;
+    const auto bindings = effectiveBindings();
+    const auto keyText = [&bindings](const QString &id) {
+        const QKeySequence key = bindings.value(id);
+        return key.isEmpty() ? QString() : key.toString(QKeySequence::NativeText);
+    };
+    items.append({QStringLiteral("app:search"), tr("Find in note"), tr("Hyprnotes"), keyText(QStringLiteral("search"))});
+    items.append({QStringLiteral("app:replace"), tr("Replace in note"), tr("Hyprnotes"), keyText(QStringLiteral("replace"))});
+    items.append({QStringLiteral("app:search-all-notes"), tr("Search all notes"), tr("Hyprnotes"), keyText(QStringLiteral("search-all-notes"))});
     const auto keys = m_plugins->pluginKeys();
     const QList<PluginAction> all = m_plugins->allActions();
-    for (const auto &a : all) {
+    for (int i = 0; i < all.size(); ++i) {
+        const auto &a = all.at(i);
         const QKeySequence ks = keys.value(QStringLiteral("plugin:") + a.qid);
-        items.append({QString::number(items.size()), a.title, a.pluginName, ks.isEmpty() ? QString() : ks.toString(QKeySequence::NativeText)});
+        items.append({QStringLiteral("plugin-action:") + QString::number(i), a.title, a.pluginName, ks.isEmpty() ? QString() : ks.toString(QKeySequence::NativeText)});
     }
     QPointer<NoteSession> sp(s);
     CommandPalette::toggle(host, items, [this, all, sp](const QString &id) {
-        const int i = id.toInt();
-        if (i >= 0 && i < all.size()) m_plugins->run(all[i], sp.data());
+        if (id == QLatin1String("app:search")) {
+            if (sp) sp->editor()->showFind();
+            else { showOrganizer(true); m_organizer->focusSearch(); }
+            return;
+        }
+        if (id == QLatin1String("app:replace")) { if (sp) sp->editor()->showFind(true); return; }
+        if (id == QLatin1String("app:search-all-notes")) { runAction(QStringLiteral("search-all-notes"), sp.data(), QApplication::activeWindow()); return; }
+        if (id.startsWith(QLatin1String("plugin-action:"))) {
+            bool ok = false;
+            const int i = id.mid(QStringLiteral("plugin-action:").size()).toInt(&ok);
+            if (ok && i >= 0 && i < all.size()) m_plugins->run(all.at(i), sp.data());
+        }
     });
 }
 

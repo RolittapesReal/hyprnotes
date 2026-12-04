@@ -3,10 +3,14 @@
 #include <QApplication>
 #include <QAbstractScrollArea>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QPushButton>
 #include <QScrollBar>
+#include <QScrollArea>
+#include <QTimer>
 #include <QTextBlock>
 #include <QTextLayout>
 
@@ -49,7 +53,7 @@ struct NoteEditor::LinksImpl {
     int pendingGen = 0;
 };
 
-NoteEditor::~NoteEditor() { delete m_l; }
+NoteEditor::~NoteEditor() { destroySmart(); delete m_l; }
 
 static hn::theme::Theme effective(const hn::theme::Theme &t, const QPalette &pal)
 {
@@ -90,20 +94,21 @@ void NoteEditor::linksRefreshHooks()
 {
     auto &l = *m_l;
     const bool needFilter = l.linksOn || !l.triggers.isEmpty();
+    const bool needEditFilter = needFilter || m_findBar;
     QWidget *top = window();
     if (l.eventWindow != top) {
         if (l.eventWindow) l.eventWindow->removeEventFilter(this);
         l.eventWindow = needFilter ? top : nullptr;
         if (l.eventWindow) l.eventWindow->installEventFilter(this);
     }
-    if (needFilter && !l.filterOn) {
+    if (needEditFilter && !l.filterOn) {
         for (QAbstractScrollArea *w : {static_cast<QAbstractScrollArea *>(m_vis), static_cast<QAbstractScrollArea *>(m_src)}) {
             w->installEventFilter(this);
             w->viewport()->installEventFilter(this);
             w->viewport()->setMouseTracking(true);
         }
         l.filterOn = true;
-    } else if (!needFilter && l.filterOn) {
+    } else if (!needEditFilter && l.filterOn) {
         for (QAbstractScrollArea *w : {static_cast<QAbstractScrollArea *>(m_vis), static_cast<QAbstractScrollArea *>(m_src)}) {
             w->removeEventFilter(this);
             w->viewport()->removeEventFilter(this);
@@ -361,6 +366,54 @@ static bool plainNav(const QKeyEvent *k) { return !(k->modifiers() & (Qt::Contro
 
 bool NoteEditor::eventFilter(QObject *o, QEvent *e)
 {
+    QWidget *watched = qobject_cast<QWidget *>(o);
+    QWidget *feedback = watched ? watched->parentWidget() : nullptr;
+    if (feedback && feedback->objectName() == QStringLiteral("smartFormattingFeedback") &&
+        (e->type() == QEvent::ShortcutOverride || e->type() == QEvent::KeyPress)) {
+        auto *key = static_cast<QKeyEvent *>(e);
+        const bool tab = (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab) &&
+            !(key->modifiers() & ~Qt::ShiftModifier);
+        const bool leave = (key->key() == Qt::Key_Escape || key->key() == Qt::Key_F6) && key->modifiers() == Qt::NoModifier;
+        if (tab || leave) {
+            e->accept();
+            if (e->type() == QEvent::ShortcutOverride) return true;
+            if (leave) { focusEditor(); return true; }
+            QList<QPushButton *> controls;
+            for (const char *name : {"smartKeepButton", "smartUndoButton", "smartDismissButton"}) {
+                auto *button = feedback->findChild<QPushButton *>(QString::fromLatin1(name), Qt::FindDirectChildrenOnly);
+                if (button && button->isVisible() && button->isEnabled()) controls.append(button);
+            }
+            const int current = controls.indexOf(qobject_cast<QPushButton *>(watched));
+            if (!controls.isEmpty()) {
+                const bool backwards = key->key() == Qt::Key_Backtab || key->modifiers().testFlag(Qt::ShiftModifier);
+                const int next = (current + (backwards ? controls.size() - 1 : 1)) % controls.size();
+                controls.at(next)->setFocus(backwards ? Qt::BacktabFocusReason : Qt::TabFocusReason);
+            }
+            return true;
+        }
+    }
+    const bool inFindBar = m_findBar && watched && (watched == m_findBar || m_findBar->isAncestorOf(watched));
+    if (inFindBar && (e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest)) {
+        auto *scroll = m_findBar->findChild<QScrollArea *>(QStringLiteral("findScroll"));
+        auto *controls = scroll ? scroll->widget() : nullptr;
+        if (e->type() == QEvent::Resize && (watched->objectName() == QStringLiteral("findScroll") || (scroll && watched == scroll->viewport())))
+            updateFindGridLayout();
+        if (scroll && controls && (watched == scroll->viewport() || watched == controls))
+            QTimer::singleShot(0, scroll, [scroll, controls] {
+                QWidget *focused = QApplication::focusWidget();
+                if (scroll->isVisible() && focused && controls->isAncestorOf(focused)) scroll->ensureWidgetVisible(focused, 0, 0);
+            });
+    }
+    if (e->type() == QEvent::KeyPress && m_findBar && m_findBar->isVisible() && (inFindBar || o == activeEdit())) {
+        auto *key = static_cast<QKeyEvent *>(e);
+        if (key->key() == Qt::Key_Escape) { closeFindBar(); return true; }
+        if (o == m_findQuery || o == m_findReplacement) {
+            if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+                findNext(key->modifiers() & Qt::ShiftModifier);
+                return true;
+            }
+        }
+    }
     if (!m_l) return QWidget::eventFilter(o, e);
     auto &l = *m_l;
     QWidget *edit = activeEdit();

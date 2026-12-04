@@ -7,7 +7,7 @@ foreach(dep core theme)
 endforeach()
 
 add_library(hn_editor STATIC history.cpp md_io.cpp visual_edit.cpp note_editor.cpp formatting_toolbar.cpp
-  wiki_links.cpp completion_popup.cpp note_editor_links.cpp
+  wiki_links.cpp completion_popup.cpp note_editor_links.cpp note_editor_find.cpp smart_formatter.cpp note_editor_smart.cpp
   include/hn/editor/history.h include/hn/editor/note_editor.h include/hn/editor/formatting_toolbar.h include/hn/editor/wiki_links.h completion_popup.h visual_edit.h)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MD4C REQUIRED IMPORTED_TARGET md4c)

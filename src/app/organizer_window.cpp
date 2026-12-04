@@ -382,6 +382,10 @@ OrganizerWindow::OrganizerWindow(AppController *c) : QWidget(nullptr, Qt::Window
     connect(m_moreBtn, &QAbstractButton::clicked, this, &OrganizerWindow::showMoreMenu);
     connect(m_settingsBtn, &QAbstractButton::clicked, this, [this] {
         QMenu m(this);
+        const QKeySequence searchAllKey = m_c->effectiveBindings().value(QStringLiteral("search-all-notes"));
+        const QString searchAllLabel = tr("Search all notes") + (searchAllKey.isEmpty() ? QString() : QStringLiteral("\t") + searchAllKey.toString(QKeySequence::NativeText));
+        connect(m.addAction(searchAllLabel), &QAction::triggered, this, [this] { focusSearch(); });
+        m.addSeparator();
         connect(m.addAction(tr("Settings…")), &QAction::triggered, this, [this] { m_c->showSettings(this); });
         connect(m.addAction(tr("Plugins…")), &QAction::triggered, this, [this] { m_c->showSettings(this, SettingsDialog::kPluginsTab); });
         if (m_c->plugins().hasPanels()) {
@@ -613,7 +617,12 @@ void OrganizerWindow::restyle() {
 
 void OrganizerWindow::present(bool focus) {
     if (!isVisible()) { setAttribute(Qt::WA_ShowWithoutActivating, !focus); show(); }
-    if (focus) { raise(); activateWindow(); }
+    if (focus) { raise(); activateWindow(); m_c->focusOrganizerWindow(); }
+}
+
+void OrganizerWindow::hideEvent(QHideEvent *e) {
+    m_c->forgetOrganizerWindow(m_token);
+    QWidget::hideEvent(e);
 }
 
 void OrganizerWindow::setRecoveryNotice(const QString &message) {

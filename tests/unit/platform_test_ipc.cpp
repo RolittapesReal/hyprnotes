@@ -1,8 +1,42 @@
 #include "platform_fake_hyprland.h"
+#include <QDir>
+#include <QFile>
+#include <QLoggingCategory>
 #include <QSignalSpy>
 #include <QtTest>
 using namespace hn::platform;
 #define QTRY_VERIFY_WITH_TIMEOUT_STATIC(c, t) do { QElapsedTimer tt; tt.start(); while (!(c) && tt.elapsed() < (t)) QTest::qWait(5); } while (0)
+
+namespace {
+QStringList capturedMessages;
+void captureMessage(QtMsgType, const QMessageLogContext &, const QString &message) { capturedMessages << message; }
+struct LoggingCapture {
+  const bool hadRules = qEnvironmentVariableIsSet("QT_LOGGING_RULES");
+  const QByteArray oldRules = qgetenv("QT_LOGGING_RULES");
+  QtMessageHandler oldHandler = nullptr;
+  LoggingCapture() {
+    qputenv("QT_LOGGING_RULES", "hn.platform.hyprland.ipc.debug=true");
+    QLoggingCategory::setFilterRules(QStringLiteral("hn.platform.hyprland.ipc.debug=true"));
+    capturedMessages.clear();
+    oldHandler = qInstallMessageHandler(captureMessage);
+  }
+  ~LoggingCapture() {
+    qInstallMessageHandler(oldHandler);
+    if (hadRules) qputenv("QT_LOGGING_RULES", oldRules); else qunsetenv("QT_LOGGING_RULES");
+    QLoggingCategory::setFilterRules(hadRules ? QString::fromLocal8Bit(oldRules) : QString());
+  }
+};
+struct HyprEnvRestore {
+  const bool hadRuntime = qEnvironmentVariableIsSet("XDG_RUNTIME_DIR");
+  const QByteArray runtime = qgetenv("XDG_RUNTIME_DIR");
+  const bool hadSignature = qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE");
+  const QByteArray signature = qgetenv("HYPRLAND_INSTANCE_SIGNATURE");
+  ~HyprEnvRestore() {
+    if (hadRuntime) qputenv("XDG_RUNTIME_DIR", runtime); else qunsetenv("XDG_RUNTIME_DIR");
+    if (hadSignature) qputenv("HYPRLAND_INSTANCE_SIGNATURE", signature); else qunsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+  }
+};
+}
 
 class IpcTest : public QObject {
   Q_OBJECT
@@ -61,10 +95,16 @@ private slots:
     QVERIFY(sync([&](auto cb) { ipc.resizeExact(w, 360, 300, cb); }).dispatchOk());
     QVERIFY(sync([&](auto cb) { ipc.moveExact(w, 10, 20, cb); }).dispatchOk());
     QVERIFY(sync([&](auto cb) { ipc.moveToWorkspace(w, 3, cb); }).dispatchOk());
-    QCOMPARE(fake.received.value(fake.received.size() - 5),
+    QVERIFY(sync([&](auto cb) { ipc.focusWindow(w, cb); }).dispatchOk());
+    QCOMPARE(fake.received.value(fake.received.size() - 6),
       QString("/dispatch hl.dsp.window.float({window='address:0x55738da49dd0',action='on'})"));
-    QCOMPARE(fake.received.value(fake.received.size() - 3),
+    QCOMPARE(fake.received.value(fake.received.size() - 4),
       QString("/dispatch hl.dsp.window.resize({window='address:0x55738da49dd0',x=360,y=300,exact=true})"));
+    QCOMPARE(fake.received.last(), QString("/dispatch hl.dsp.focus({window='address:0x55738da49dd0'})"));
+    const int requestsBeforeInvalidFocus = fake.received.size();
+    QCOMPARE(sync([&](auto cb) { ipc.focusWindow({"not-an-address", ipc.generation()}, cb); }).status, Reply::Status::Stale);
+    QCOMPARE(sync([&](auto cb) { ipc.focusWindow({w.address, w.generation - 1}, cb); }).status, Reply::Status::Stale);
+    QCOMPARE(fake.received.size(), requestsBeforeInvalidFocus);
     // error reply is surfaced, not treated as success
     fake.handler = [](const QByteArray&) -> QByteArray { return "error: bad"; };
     Reply r = sync([&](auto cb) { ipc.setFloating(w, true, cb); });
@@ -73,6 +113,58 @@ private slots:
     const int n = fake.received.size();
     r = sync([&](auto cb) { ipc.setFloating({"0x1'});os.execute('x')--", ipc.generation()}, true, cb); });
     QCOMPARE(r.status, Reply::Status::Stale); QCOMPARE(fake.received.size(), n);
+    ipc.stop();
+    QCOMPARE(sync([&](auto cb) { ipc.focusWindow(w, cb); }).status, Reply::Status::Stale);
+    QCOMPARE(fake.received.size(), n);
+  }
+  void eventConnectionFailuresHaveOptInDiagnostics() {
+    QTemporaryDir d;
+    LoggingCapture capture;
+    HyprlandIpc ipc(HyprPaths::inDir(d.path()));
+    ipc.start();
+    QTRY_VERIFY_WITH_TIMEOUT(capturedMessages.join('\n').contains("retry"), 3000);
+    const QString log = capturedMessages.join('\n');
+    QVERIFY(log.contains(".socket.sock"));
+    QVERIFY(log.contains(".socket2.sock"));
+    QVERIFY(log.contains("connect"));
+    QVERIFY(log.contains("error"));
+    QVERIFY(log.contains("retry"));
+    ipc.stop();
+  }
+  void fromEnvConnectsThrough97BytePrivateRuntimeSymlink() {
+    QTemporaryDir d;
+    FakeHyprland fake;
+    fake.handler = [](const QByteArray &cmd) -> QByteArray {
+      if (cmd == "j/clients") return kClientsJson;
+      return "ok";
+    };
+    HyprEnvRestore restore;
+    const QString base = d.path();
+    QVERIFY(base.size() < 45);
+    const QString runtime = base + QLatin1Char('/') + QString(46 - base.size() - 1, QLatin1Char('r'));
+    const QString signature(31, QLatin1Char('s'));
+    const QString dir = runtime + "/hypr/" + signature;
+    QVERIFY(QDir().mkpath(runtime + "/hypr"));
+    QVERIFY(QFile::link(fake.dir.path(), dir));
+    qputenv("XDG_RUNTIME_DIR", runtime.toLocal8Bit());
+    qputenv("HYPRLAND_INSTANCE_SIGNATURE", signature.toLocal8Bit());
+
+    LoggingCapture capture;
+    const HyprPaths paths = HyprPaths::fromEnv();
+    QCOMPARE(paths.request.size(), 96);
+    QCOMPARE(paths.event.size(), 97);
+    HyprlandIpc ipc(paths);
+    ipc.start();
+    QTRY_VERIFY_WITH_TIMEOUT(ipc.connected(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!fake.evClients.isEmpty(), 5000);
+    bool clientsOk = false;
+    ipc.queryClients([&](bool ok, const auto &clients, const Reply &) { clientsOk = ok && !clients.isEmpty(); });
+    QTRY_VERIFY_WITH_TIMEOUT(clientsOk, 5000);
+    const QString log = capturedMessages.join('\n');
+    QVERIFY(log.contains(paths.request));
+    QVERIFY(log.contains(paths.event));
+    QVERIFY(log.contains("connected"));
+    QVERIFY(log.contains("generation"));
   }
   void timeoutIsUnknownStateAndSocketClosed() {
     FakeHyprland fake; fake.hang = true;
