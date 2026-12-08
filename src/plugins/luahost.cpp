@@ -90,15 +90,15 @@ struct PluginState {
         kv = o["kv"].toObject();
         settings = o["settings"].toObject();
     }
-    void flushStorage() {
-        if (!storageDirty) return;
-        storageDirty = false;
+    bool flushStorage() {
+        if (!storageDirty) return true;
         QDir().mkpath(QFileInfo(storagePath()).absolutePath());
         QSaveFile f(storagePath());
-        if (f.open(QIODevice::WriteOnly)) {
-            f.write(QJsonDocument(QJsonObject{{"kv", kv}, {"settings", settings}}).toJson(QJsonDocument::Compact));
-            f.commit();
-        }
+        if (!f.open(QIODevice::WriteOnly)) return false;
+        const QByteArray data = QJsonDocument(QJsonObject{{"kv", kv}, {"settings", settings}}).toJson(QJsonDocument::Compact);
+        if (f.write(data) != data.size() || !f.commit()) return false;
+        storageDirty = false;
+        return true;
     }
     void abort(lua_State *cur, const char *why) {
         aborted = true;
@@ -2180,10 +2180,14 @@ bool LuaPluginHost::setSetting(const QString &id, const QString &settingId, cons
                         (s.type == QLatin1String("number") && v.canConvert<double>() && v.typeId() != QMetaType::QString && v.typeId() != QMetaType::Bool);
         if (!ok) return false;
         p->loadStorage();
+        const bool hadPrevious = p->settings.contains(settingId);
+        const QJsonValue previous = p->settings.value(settingId);
         p->settings.insert(settingId, QJsonValue::fromVariant(v));
         p->storageDirty = true;
-        p->flushStorage();
-        return true;
+        if (p->flushStorage()) return true;
+        if (hadPrevious) p->settings.insert(settingId, previous);
+        else p->settings.remove(settingId);
+        return false;
     }
     return false;
 }

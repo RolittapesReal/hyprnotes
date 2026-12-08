@@ -28,7 +28,7 @@ These notes describe runtime behavior that signatures alone do not show. They do
 6. `hn.notes.query` reads saved/indexed state and does not merge unsaved editor buffers. Edits become visible after autosave and index update, normally within 5 seconds.
 7. `links` and `backlinks` merge dirty open documents; `frontmatter` reads open note's current text. These use different snapshot policies from `query`.
 8. A failed `hn.notes.read` does not prove absence. Follow the documented existence-check sequence before writing; treat any other error as unknown.
-9. `hn.settings.get(id)` reads current setting each call; setting edits affect reads and triggers without Reload when plugin is enabled. Settings remain editable while plugin is disabled and retain their value when re-enabled. Existing registrations are not rebuilt by a setting edit.
+9. `hn.settings.get(id)` reads current setting each call; applied setting edits affect reads and triggers without Reload when the plugin is enabled. From 0.8, Settings field edits stay pending until Apply. Settings remain editable while plugin is disabled and retain their value when re-enabled. Existing registrations are not rebuilt by a setting edit.
 10. Panel icon is shown in dock header/tab and overflow action. Long completion detail elides visually and remains available as plain-text tooltip.
 11. Completion popup dismisses on editor move/resize and top-level deactivation; committed IME input can trigger completion, while composition-only text does not. `LinkRefInfo.line`/link row `line` uses 1-based document line in Visual and Source modes.
 12. Link-updating rename cancellation returns `nil, "cancelled"`; busy/unavailable name resolution stays Unknown and is not cached. CLI `--install-plugin` asks for plugin id; cancellation uninstalls package. On approval it requests `RefreshPlugins`; acknowledged instance rescans without reload, while no-instance install behavior remains unchanged.
@@ -144,7 +144,7 @@ end }
 
 ### hn.settings.get(id)
 
-Returns the current value of a setting (what the user chose, else its default), or `nil` for an unknown id. Permission: none. Budget: trivial.
+Returns the currently applied value of a setting (the saved choice, else its default), or `nil` for an unknown id. Permission: none. Budget: trivial.
 
 ```lua test perms=ui
 hn.setting{ id = "who", type = "string", default = "world", title = "Who" }

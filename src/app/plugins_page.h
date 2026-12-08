@@ -3,6 +3,7 @@
 // (description, permissions in plain language, settings from hn.setting, Enable/Disable, Reload, Remove, Open folder, audit log).
 #include "controller.h"
 #include <QHash>
+#include <QVariant>
 #include <QWidget>
 
 class QLabel;
@@ -37,14 +38,22 @@ public:
     void refresh();
     void showBrowse();                             // switch to the Browse tab (builds the page on first use)
     void showInstalled();
+    void setSettingsDraftMode(bool enabled);
+    bool hasPendingSettings() const { return !m_pendingSettings.isEmpty(); }
+    bool applyPendingSettings(QStringList *errors = nullptr);
+    void discardPendingSettings();
+    void resetPendingSettings();
     MarketPage *browse() const { return m_browse; }
     QTabBar *tabs() const { return m_tabs; }
     static QString chipFor(hn::plugins::Status s);
+signals:
+    void pendingSettingsChanged();
 protected:
     void showEvent(QShowEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     bool eventFilter(QObject *, QEvent *) override;
 private:
+    void stageSetting(const QString &pluginId, const QString &settingId, const QVariant &value);
     void rebuildDetail();
     void restyle();
     void arrange();
@@ -68,6 +77,8 @@ private:
     bool m_loaded = false;
     bool m_native = false;
     QString m_chip;
+    bool m_settingsDraftMode = false;
+    QHash<QString, QVariant> m_pendingSettings;
 };
 
 } // namespace hn::app

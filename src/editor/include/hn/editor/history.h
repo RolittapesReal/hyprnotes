@@ -36,7 +36,7 @@ struct Tx {
     TxKind kind = TxKind::Structure;
     Region before, after;                 // region txs
     QString textBefore, textAfter;        // ModeSwitch / Replace payload (markdown or source text)
-    QByteArray bytesBefore, bytesAfter;    // Exact Replace payload, including BOM and newline bytes
+    QByteArray bytesBefore, bytesAfter;    // Exact Replace payload or mode-switch serialization, including BOM and newline bytes
     QList<QPair<int, int>> listIdsBefore;   // Original QTextList id and first block, for prior Replace history replay
     int modeFrom = 0, modeTo = 0;         // ModeSwitch: 0 visual, 1 source
     int curBeforePos = 0, curBeforeAnchor = 0, curAfterPos = 0, curAfterAnchor = 0;

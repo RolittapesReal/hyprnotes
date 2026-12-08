@@ -6,8 +6,10 @@
 #include <QScreen>
 #include <QFontMetrics>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTextCursor>
 #include <QToolButton>
 #include <QTimer>
 #include <unistd.h>
@@ -77,6 +79,100 @@ private slots:
         QCOMPARE(rail.sizeHint({}, index).height(), smallRail);
         QCOMPARE(button.size(), smallButton);
     }
+    void organizerFindKeepsStatusAndScrollbarsCompactAfterTextReset() {
+        Lib lib;
+        lib.write("Sunday.md", "# A slower Sunday\n\nA few things to carry into Monday.\n\n## At home\n\n- [ ] Book the dentist\n- [ ] Pick up the parcel\n\n#home #planning\n");
+        AppController controller(lib.opts()); controller.showOrganizer();
+        controller.openInOrganizer("Sunday.md");
+        auto *window = controller.organizer();
+        auto *editor = window->currentSession()->editor();
+        for (int size : {14, 32, 18}) {
+            auto settings = controller.settings(); settings.fontSize = size; settings.colorScheme = "dark";
+            controller.applySettings(settings, controller.prefs());
+            QCoreApplication::processEvents();
+        }
+        const auto before = editor->toMarkdownBytes();
+        window->resize(960, 520); editor->showFind(false);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(window->model()->rowCount(), 1);
+        auto *status = window->status();
+        auto *vertical = editor->visualEdit()->verticalScrollBar();
+        auto *bar = editor->findChild<QWidget *>("findBar");
+        QVERIFY(bar);
+        qInfo() << "Native-size metrics" << window->size() << "editor" << editor->geometry()
+                << "find" << bar->geometry() << "status" << status->geometry()
+                << "scrollbar" << vertical->geometry() << vertical->sizeHint();
+        QVERIFY(status->height() <= status->fontMetrics().height() * 2 + 16);
+        QVERIFY(vertical->width() <= qMax(16, editor->fontMetrics().height()));
+        QVERIFY(!inWidget(bar, window).intersects(inWidget(status, window)));
+        QCOMPARE(editor->toMarkdownBytes(), before);
+        const QString output = qEnvironmentVariable("HN_SCREENSHOT_DIR");
+        if (!output.isEmpty()) {
+            for (auto *fade : window->findChildren<ui::FadeOverlay *>()) QTRY_VERIFY(!fade->running());
+            QVERIFY(window->grab().save(output + "/organizer-find-960x520-18.png"));
+        }
+    }
+    void organizerModeChoicesSyncWithoutChangingContentAndYieldToRecoveryStatus() {
+        Lib lib;
+        lib.write("a.md", "# A note\n\nSelection remains intact.\n");
+        AppController controller(lib.opts());
+        controller.showOrganizer();
+        controller.openInOrganizer("a.md");
+        auto *window = controller.organizer();
+        auto *session = window->currentSession();
+        QVERIFY(session);
+        session->setTiming({60000, 60000});
+        window->resize(1200, 700);
+        QCoreApplication::processEvents();
+        auto *status = window->status();
+        auto *visual = status->findChild<QPushButton *>("hnModeVisual");
+        auto *source = status->findChild<QPushButton *>("hnModeSource");
+        QVERIFY(visual && source);
+        QTRY_VERIFY(visual->isVisible() && source->isVisible());
+        QTRY_VERIFY(status->height() <= hn::app::StatusStrip::kRow + 1);
+        QVERIFY(visual->isCheckable() && source->isCheckable());
+        QCOMPARE(visual->accessibleName(), QString("Visual editing mode"));
+        QCOMPARE(source->accessibleName(), QString("Source editing mode"));
+
+        const QByteArray original = session->editor()->toMarkdownBytes();
+        auto cursor = session->editor()->visualEdit()->textCursor();
+        const int selectionStart = session->editor()->visualEdit()->toPlainText().indexOf("Selection");
+        QVERIFY(selectionStart >= 0);
+        cursor.setPosition(selectionStart);
+        cursor.setPosition(selectionStart + 9, QTextCursor::KeepAnchor);
+        session->editor()->visualEdit()->setTextCursor(cursor);
+        QTest::mouseClick(source, Qt::LeftButton);
+        QTRY_COMPARE(session->editor()->mode(), hn::editor::Mode::Source);
+        QVERIFY(source->isChecked());
+        QVERIFY(!visual->isChecked());
+        QCOMPARE(session->editor()->toMarkdownBytes(), original);
+        QCOMPARE(session->editor()->visualEdit()->textCursor().selectedText(), QString("Selection"));
+        QVERIFY(status->detailText().contains("Source mode"));
+
+        QVERIFY(session->editor()->setMode(hn::editor::Mode::Visual));
+        QTRY_VERIFY(visual->isChecked());
+        QCOMPARE(session->editor()->toMarkdownBytes(), original);
+        QTest::mouseClick(source, Qt::LeftButton);
+        QTRY_COMPARE(session->editor()->mode(), hn::editor::Mode::Source);
+
+        window->resize(480, 520);
+        QCoreApplication::processEvents();
+        auto *back = window->findChild<QPushButton *>("hnBackToNoteButton");
+        if (back && back->isVisible()) QTest::mouseClick(back, Qt::LeftButton);
+        QTRY_VERIFY(!visual->isVisible() && !source->isVisible());
+        QTRY_VERIFY(status->findChild<QLabel *>("hnSourceBadge")->isVisible());
+        QVERIFY(status->detailText().contains("Source mode"));
+
+        QTest::keyClicks(session->editor()->activeEdit(), " local");
+        lib.write("a.md", "# External version\n");
+        controller.repo().reconcileNow();
+        QTRY_COMPARE_WITH_TIMEOUT(session->state(), NoteSession::State::Conflict, 8000);
+        QTRY_VERIFY(status->actionsVisible());
+        QVERIFY(status->button("reload")->isVisible());
+        QVERIFY(status->button("copy")->isVisible());
+        QVERIFY(status->button("replace")->isVisible());
+        QVERIFY(!visual->isVisible() && !source->isVisible());
+    }
     void scaledWindowsKeepContentAndControlsInside_data() {
         QTest::addColumn<int>("fontSize"); QTest::addColumn<bool>("dark");
         for (int size : {8, 14, 32}) for (bool dark : {false, true})
@@ -124,8 +220,13 @@ private slots:
 
         auto *rail = organizer->findChild<QWidget *>("hnRailColumn"); QVERIFY(rail);
         auto *toggle = organizer->findChild<ui::IconButton *>("hnRailToggle"); QVERIFY(toggle);
-        QVERIFY(toggle->isVisible());
-        toggle->click(); // expose the compact rail before checking its contents
+        if (toggle->isVisible()) {
+            toggle->click(); // expose the compact rail before checking its contents
+        } else {
+            auto *library = organizer->findChild<QPushButton *>("hnMobileLibraryButton");
+            QVERIFY(library && library->isVisible());
+            QTest::mouseClick(library, Qt::LeftButton);
+        }
         QCoreApplication::processEvents();
         auto *brand = organizer->findChild<QLabel *>("hnBrandName"); QVERIFY(brand);
         QPushButton *newNote = nullptr;
@@ -134,7 +235,7 @@ private slots:
         QVERIFY(newNote);
         QCOMPARE(newNote->text(), QStringLiteral("New note"));
         QVERIFY(newNote->fontMetrics().horizontalAdvance(newNote->text()) + newNote->iconSize().width() + 40 <= newNote->width());
-        const QString fullBrand = QStringLiteral("HYPRNOTES");
+        const QString fullBrand = QStringLiteral("Hyprnotes");
         QVERIFY2(brand->fontMetrics().horizontalAdvance(fullBrand) <= brand->width() ||
                  (!brand->isVisible() && brand->accessibleName() == fullBrand && brand->toolTip() == fullBrand),
                  "the brand name must fit or remain available as an accessible compact label");
@@ -242,7 +343,7 @@ private slots:
     }
     void stickyHeaderStaysReadable_data() {
         QTest::addColumn<bool>("dark"); QTest::addColumn<int>("width");
-        for (bool dark : {false, true}) for (int width : {260, 420})
+        for (bool dark : {false, true}) for (int width : {260, 420, 640})
             QTest::newRow(qPrintable(QString("%1-%2").arg(dark ? "dark" : "light").arg(width))) << dark << width;
     }
     void stickyHeaderStaysReadable() {
@@ -427,10 +528,12 @@ private slots:
             auto *list = o->findChild<QWidget *>("hnListColumn");
             auto *editor = o->findChild<QWidget *>("hnEditorColumn");
             QVERIFY(rail && list && editor);
-            for (auto *column : {rail, list, editor}) QVERIFY(o->rect().contains(inWidget(column, o)));
-            QVERIFY(!inWidget(rail, o).intersects(inWidget(list, o)));
-            QVERIFY(!inWidget(list, o).intersects(inWidget(editor, o)));
-            QTRY_VERIFY(editor->width() >= 280);
+            for (auto *column : {rail, list, editor})
+                if (column->isVisible()) QVERIFY(o->rect().contains(inWidget(column, o)));
+            for (auto pair : {qMakePair(rail, list), qMakePair(rail, editor), qMakePair(list, editor)})
+                if (pair.first->isVisible() && pair.second->isVisible())
+                    QVERIFY(!inWidget(pair.first, o).intersects(inWidget(pair.second, o)));
+            if (editor->isVisible()) QTRY_VERIFY(editor->width() >= 280);
             o->searchEdit()->setText("beta");
             QTRY_COMPARE(o->model()->rowCount(), 1);
             QVERIFY(list->rect().contains(inWidget(o->searchEdit(), list)));

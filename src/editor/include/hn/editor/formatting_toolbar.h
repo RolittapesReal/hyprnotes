@@ -61,6 +61,7 @@ private:
     int m_controlWidth = 32;
     int m_controlHeight = 28;
     int m_styleWidth = 44;
+    int m_moreWidth = 32;
     int m_iconPixels = 16;
     int m_gap = 2;
     int m_horizontalMargin = 8;

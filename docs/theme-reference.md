@@ -4,7 +4,7 @@
 
 The picker lists `modernist` (light and dark), `catppuccin-mocha`, `tokyo-night`, `dracula`, `nord`,
 `gruvbox-dark` and `one-dark`, in that order. The six named presets define dark colors. Selecting Light uses the Modernist light tokens.
-If the UI is in Light mode, choosing a bundled dark preset in Settings switches the color scheme to Dark. Importing a theme does not change the scheme. Built-ins are compiled into the app and need no configuration files.
+If the UI is in Light mode, choosing a bundled dark preset in Settings also selects the Dark color scheme; from 0.8, both take effect after Apply. Importing a theme does not change the scheme. Built-ins are compiled into the app and need no configuration files.
 Custom themes are stored at `$XDG_CONFIG_HOME/hyprnotes/themes/<name>.json`
 (default `~/.config/hyprnotes/themes/`). Set `"theme": "<name>"` in `config.json` to select one.
 A sample is at `packaging/share/themes/modernist-example.json`.
@@ -19,7 +19,9 @@ A sample is at `packaging/share/themes/modernist-example.json`.
 
 ### Import and export
 
-In Settings > Appearance > Theme, choose a theme to apply and save it, or use **Import theme...**, **Export current theme...** or **Remove**. Remove is available for user themes only. Drop a `.json`, `.yaml` or `.yml` file on the Settings dialog or on the organizer outside the text editor to import and select it. From the command line, `hyprnotes --import-theme FILE` imports the file and selects it if `config.json` exists. A running instance applies the change through its config watcher. The command prints the result and exits with code 1 on failure.
+From 0.8, choose a theme in Settings > Appearance > Theme, then choose **Apply** to use it. **Discard** restores the last applied selection. Earlier versions apply the selection immediately. The [Settings guide](settings.md) covers pending changes and resetting preferences.
+
+**Import theme...** adds a theme file and selects it in the draft; **Export current theme...** writes the selected theme to a file. **Remove** is available for user themes only; apply another theme before removing one that is in use. Discard does not remove an imported file. Drop a `.json`, `.yaml` or `.yml` file on Settings to import it into the draft. Dropping it on the organizer outside the text editor remains an explicit import-and-select action. From the command line, `hyprnotes --import-theme FILE` imports the file and selects it if `config.json` exists. A running instance applies the change through its config watcher. The command prints the result and exits with code 1 on failure.
 
 Accepted files are at most 64 KiB and use one of these formats: a Hyprnotes theme (`"version": 1`, optional `"name"`); base16 YAML with all values from `base00` through `base0F`; or a VS Code color theme JSON with `editor.background` and `editor.foreground`. Comments are not supported in JSON.
 Imported base16 and VS Code themes become Hyprnotes themes with one section, `dark` or `light`, chosen from the luminance of `base00` or `editor.background`. The other scheme inherits Modernist. base16 mapping: bg=00, surface=01, selection=02, border=03, muted=04, text=05,
@@ -33,16 +35,18 @@ all seven built-in IDs are reserved, case-insensitively. Files with those IDs st
 
 | token | type | modernist light / dark |
 |---|---|---|
-| bg | `#rrggbb` | #F3F1EC / #111111 |
-| surface | color | #FBFAF7 / #1A1A1A |
-| text | color | #111111 / #F3F1EC |
-| muted | color | #5C5A55 / #A3A09A |
-| accent | color | #D92E18 / #FF5A43 (vermilion) |
-| accentText | color, text on accent | #FFFFFF / #111111 |
-| border | color | #C9C5BB / #3A3A38 |
-| danger, success, selection | color | see `src/theme/theme.cpp` |
-| noteAccent | array of exactly 6 colors (red, blue, yellow, green, black, white-ish) | |
-| fontFamily | string (default Inter, then Noto Sans, then sans-serif) | |
+| bg | `#rrggbb` | #EAE8E1 / #161618 |
+| surface | color | #FFFEFB / #252527 |
+| text | color | #282A25 / #ECECEE |
+| muted | color | #66695F / #B0B0B5 |
+| accent | color | #AC4936 / #E89F8A |
+| accentText | color, text on accent | #FFFFFF / #161618 |
+| border | color | #8C8980 / #757578 |
+| danger | color | #B3261E / #FF7A6B |
+| success | color | #1D7439 / #5FBF7A |
+| selection | color | #EEE4DE / #403332 |
+| noteAccent | array of exactly 6 theme-provided note colours | |
+| fontFamily | string (bundled DM Sans, then Inter, Noto Sans and sans-serif) | |
 | monoFamily | string (default JetBrains Mono, then monospace) | |
 | baseSize | int px 8..32 | 14 |
 | lineHeight | number 1.0..3.0 | 1.45 |
@@ -50,12 +54,11 @@ all seven built-in IDs are reserved, case-insensitively. Files with those IDs st
 | radius | int px 0..32 | 4 |
 | borderWidth | int px 0..4 | 1 |
 
-Modernist contrast meets WCAG 4.5:1 for text/bg, muted/bg and accentText/accent in both schemes, as checked by `theme_test`.
-The light accent is #D92E18, slightly darker than #E5341D, because white on #E5341D is only 4.34:1.
+The built-in text, muted-text and accent-text pairs meet the contrast checks in `theme_test`. These tokens are the base palette; navigation, note lists, editor, fields and overlays use coordinated surface roles. Custom themes derive those roles from their tokens.
 
-The interface uses no gradients, shadows or blur. It follows an 8px grid, uses 2px accent focus rings, and marks selected rows with a 3px accent bar on the left.
-Built-in controls have 4px corners and popups have 6px corners. For custom themes, popup radius is the control radius plus 2px, capped at 32px. Setting `radius: 0` keeps both square. Document surfaces and structural panes are always square.
-QSS cannot do letter-spacing or uppercase, so use `hn::theme::labelFont(theme)` for tracked uppercase labels.
+The note list stays plain, with a quiet rounded fill for hover and selection. Menus and popovers use inset rows and theme-derived corners. Default controls use a 4 px radius and popups 6 px; a custom popup radius is the control radius plus 2 px, capped at 32 px. Setting `radius: 0` keeps those controls square. Layout spacing and action icons scale with interface text size.
+
+DM Sans regular and italic are bundled in the application; it does not download fonts. The monospace family falls back to the system. Font provenance and the SIL Open Font License are in `src/theme/fonts/`; the package installs the font licence alongside Hyprnotes' MIT licence. `hn::theme::labelFont(theme)` provides the label font where QSS cannot express the required tracking.
 
 ## config.json
 
@@ -68,6 +71,7 @@ QSS cannot do letter-spacing or uppercase, so use `hn::theme::labelFont(theme)` 
   "colorScheme": "system",
   "notesFolder": "/home/me/.local/share/hyprnotes/notes",
   "trayEnabled": false,
+  "fontSize": 0,
   "reduceMotion": false,
   "keybindings": { "bold": "Ctrl+B", "new-note": "Ctrl+N" },
   "toolbar": ["bold", "italic", "link"],
@@ -81,16 +85,27 @@ QSS cannot do letter-spacing or uppercase, so use `hn::theme::labelFont(theme)` 
 | colorScheme | `system`, `light` or `dark` |
 | notesFolder | absolute path |
 | trayEnabled, reduceMotion | boolean |
+| fontSize | 0..32; 0 uses the theme size, and the UI text-size control offers 8..32 px |
+| smartFormatting | mode, fixed rules and bounded learned preferences; see [smart formatting](smart-formatting.md) |
 | keybindings | object action -> Qt portable key sequence; `""` unbinds; missing actions keep defaults |
 | toolbar | unique, non-empty action ids, in order |
-| windows.* | `[w,h]` integers (sticky >= 100, organizer >= 200) |
+| windows.stickySize, windows.stickyMin, windows.organizerSize | `[w,h]` integers (sticky >= 100, organizer >= 200) |
+| windows.organizerFloating | boolean |
 
 If the file is malformed or has the wrong `version`, all previous settings are kept and `Config::lastError()` is set.
 If a field is invalid, that field keeps its previous value while valid fields are applied. `lastError()` lists the problems.
 `Config::watch()` watches the config directory, or its nearest existing ancestor if the directory is missing. It coalesces events for 50 ms, re-arms after atomic replacements, and emits `changed()` only when settings or error state changes.
 
+## Note colours
+
+Open a note’s colour palette and choose **+ Add colour** to save a custom swatch. Use the colour field and hue slider, or enter a six-digit hex value such as `#A879C4`. **Add colour** saves the swatch and applies it to the note; **Cancel** or Escape leaves the note unchanged.
+
+The palette keeps up to 24 recent custom colours. Each note stores its own colour value, so an older swatch leaving the palette does not change that note. Custom colours survive app restarts and theme changes. They are stored in local app state, alongside cursor and scroll positions; the Markdown file is unchanged. The six theme-provided colours remain available.
+
 ## AnimationPolicy
 
-`hn::theme::AnimationPolicy{reduceMotion}.duration(ms)` returns `clamp(ms, 100, 150)`, or 0 when reduce motion is set.
+`hn::theme::AnimationPolicy{reduceMotion}.duration(ms)` returns `clamp(ms, 100, 200)`, or 0 when reduce motion is set.
 
-Note and settings-page transitions last 120 ms and stop when Reduce motion is enabled. Tooltips use the theme’s surface, text and border colours. The app and tray icon stay red and white across themes. Press F1 for Settings → Keys; fixed shortcuts and Markdown typing tips appear below the editable bindings.
+Note and settings-page transitions are brief and stop when Reduce motion is enabled. Tooltips use the theme’s surface, text and border colours. The app and tray icon stay red and white across themes. Press F1 for Settings → Keys; fixed shortcuts and Markdown typing tips appear below the editable bindings.
+
+Enabled actions use a pointing cursor. Buttons and note-list navigation use a short hover fade; Reduce motion applies the state immediately. Hover does not move controls or change note selection.

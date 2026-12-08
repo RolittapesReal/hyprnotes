@@ -7,12 +7,51 @@
 #include <QShortcut>
 #include <QTimer>
 #include <QToolButton>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 
 namespace hn::editor {
 
+namespace {
+class FormattingButton final : public QToolButton {
+public:
+    using QToolButton::QToolButton;
+    void setLabelColors(const QColor &normal, const QColor &pressed) {
+        m_normal = normal; m_pressed = pressed;
+    }
+    void setPopupOpen(bool open) { m_popupOpen = open; update(); }
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        if (toolButtonStyle() != Qt::ToolButtonTextBesideIcon || text().isEmpty()) {
+            QToolButton::paintEvent(event);
+            return;
+        }
+        QStyleOptionToolButton option;
+        initStyleOption(&option);
+        option.text.clear();
+        option.icon = QIcon();
+        QStylePainter painter(this);
+        painter.drawComplexControl(QStyle::CC_ToolButton, option);
+        const int inset = 8, gap = 8, side = iconSize().width();
+        const bool trailing = objectName() == QLatin1String("style");
+        const QRect iconRect(trailing ? width() - inset - side : inset, (height() - side) / 2, side, side);
+        icon().paint(&painter, iconRect, Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
+        const QRect textRect = rect().adjusted(trailing ? inset : inset + side + gap, 0,
+                                              trailing ? -inset - side - gap : -inset, 0);
+        painter.setPen(isEnabled() ? (isDown() || m_popupOpen ? m_pressed : m_normal)
+                                   : option.palette.color(QPalette::Disabled, QPalette::ButtonText));
+        painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, text());
+    }
+private:
+    QColor m_normal, m_pressed;
+    bool m_popupOpen = false;
+};
+}
+
 QToolButton *FormattingToolbar::add(const QString &name, const QString &icon, const QString &tip, bool checkable)
 {
-    auto *b = new QToolButton(this);
+    auto *b = new FormattingButton(this);
+    b->setCursor(Qt::PointingHandCursor);
     b->setObjectName(name);
     b->setProperty("iconName", icon);
     b->setToolTip(tip);
@@ -34,14 +73,20 @@ FormattingToolbar::FormattingToolbar(NoteEditor *editor, QWidget *parent) : QWid
 
     m_bold = add(QStringLiteral("bold"), QStringLiteral("bold"), tr("Bold (Ctrl+B)"), true);
     m_italic = add(QStringLiteral("italic"), QStringLiteral("italic"), tr("Italic (Ctrl+I)"), true);
-    m_style = add(QStringLiteral("style"), QStringLiteral("h1"), tr("Text style"), false);
+    m_style = add(QStringLiteral("style"), QStringLiteral("chevron-down"), tr("Text style"), false);
     m_style->setPopupMode(QToolButton::InstantPopup);
+    m_style->setText(tr("Text style"));
+    m_style->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    // Keep popup anchoring left-to-right; icon placement is painted separately.
+    m_style->setLayoutDirection(Qt::LeftToRight);
     m_bullet = add(QStringLiteral("bullet"), QStringLiteral("list-ul"), tr("Bulleted list"), true);
     m_numbered = add(QStringLiteral("numbered"), QStringLiteral("list-ol"), tr("Numbered list"), true);
     m_check = add(QStringLiteral("checklist"), QStringLiteral("check"), tr("Checklist"), true);
     m_link = add(QStringLiteral("link"), QStringLiteral("link"), tr("Link (Ctrl+K)"), false);
     m_more = add(QStringLiteral("more"), QStringLiteral("more"), tr("More formatting"), false);
     m_more->setPopupMode(QToolButton::InstantPopup);
+    m_more->setText(tr("More formatting"));
+    m_more->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
     connect(m_bold, &QToolButton::clicked, this, [this] { runCommand([this] { m_ed->toggleInline(InlineStyle::Bold); }); });
     connect(m_italic, &QToolButton::clicked, this, [this] { runCommand([this] { m_ed->toggleInline(InlineStyle::Italic); }); });
@@ -66,17 +111,15 @@ FormattingToolbar::FormattingToolbar(NoteEditor *editor, QWidget *parent) : QWid
 
     auto *mm = new QMenu(m_more);
     mm->setObjectName(QStringLiteral("moreMenu"));
-    m_aBold = mm->addAction(m_bold->accessibleName());
-    m_aBold->setCheckable(true);
-    connect(m_aBold, &QAction::triggered, m_bold, &QToolButton::click);
-    m_overflowActions << m_aBold;
-    m_aItalic = mm->addAction(m_italic->accessibleName());
-    m_aItalic->setCheckable(true);
-    connect(m_aItalic, &QAction::triggered, m_italic, &QToolButton::click);
-    m_overflowActions << m_aItalic;
-    for (auto *button : {m_style, m_bullet, m_numbered, m_check, m_link}) {
+    // Visual and keyboard order follow the same text-style-first group.
+    m_buttons.removeOne(m_style);
+    m_buttons.prepend(m_style);
+    for (auto *button : std::as_const(m_buttons)) {
+        if (button == m_more) continue;
         auto *a = button == m_style ? mm->addMenu(sm) : mm->addAction(button->accessibleName());
         a->setCheckable(button->isCheckable());
+        if (button == m_bold) m_aBold = a;
+        if (button == m_italic) m_aItalic = a;
         if (button == m_link) {
             a->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_K));
             a->setShortcutContext(Qt::WidgetShortcut);
@@ -125,19 +168,20 @@ void FormattingToolbar::setTheme(const hn::theme::Theme &t)
     updateMetrics();
     // Local rules also serve standalone toolbars.
     const QColor text = t.text.isValid() ? t.text : palette().color(QPalette::WindowText);
-    const QColor selection = t.selection.isValid() ? t.selection : palette().color(QPalette::Midlight);
+    const QColor selected = hn::theme::surfaces(t).selected;
     const QColor accent = t.accent.isValid() ? t.accent : palette().color(QPalette::Highlight);
     const QColor accentText = t.accentText.isValid() ? t.accentText : palette().color(QPalette::HighlightedText);
+    for (auto *button : m_buttons) static_cast<FormattingButton *>(button)->setLabelColors(text, accentText);
     setStyleSheet(QStringLiteral(
         "QToolButton { background: transparent; color: %1; border: 1px solid transparent; border-radius: %5px;"
-        " padding: 0; min-width: 0; min-height: 0; }"
-        "QToolButton:hover, QToolButton:checked { background: %2; color: %1; }"
-        "QToolButton:checked { border-color: %3; }"
+        " padding: 0; min-width: 0; min-height: 0; font-weight: normal; }"
+        "QToolButton:hover { background: %2; color: %1; }"
+        "QToolButton:checked { background: %2; color: %1; border-color: transparent; }"
         "QToolButton:pressed { background: %3; color: %4; }"
         "QToolButton:focus { border: 2px solid %3; padding: 0; }"
         "QToolButton:pressed:focus { border-color: %4; }"
         "QToolButton::menu-indicator { image: none; }")
-        .arg(text.name(), selection.name(), accent.name(), accentText.name()).arg(t.radius));
+        .arg(text.name(), selected.name(), accent.name(), accentText.name()).arg(t.radius));
     retint();
     updateOverflow();
     update();
@@ -147,18 +191,20 @@ void FormattingToolbar::updateMetrics()
 {
     m_iconPixels = hn::theme::uiPixels(m_theme, 16);
     QFont scaledFont = font();
+    if (!m_theme.fontFamily.isEmpty()) scaledFont.setFamily(m_theme.fontFamily);
     scaledFont.setPixelSize(hn::theme::uiPixels(m_theme, 14));
     setFont(scaledFont);
     const QFontMetrics metrics(scaledFont);
     m_controlWidth = qMax(32, qMax(m_iconPixels + 16, metrics.horizontalAdvance(QLatin1Char('M')) + 16));
     m_controlHeight = qMax(28, qMax(m_iconPixels + 12, metrics.height() + 8));
-    m_styleWidth = m_controlWidth + qMax(12, hn::theme::uiPixels(m_theme, 12));
+    m_styleWidth = metrics.horizontalAdvance(m_style->text()) + m_iconPixels + 24;
     m_verticalMargin = qMax(4, hn::theme::uiPixels(m_theme, 4));
     m_horizontalMargin = qMax(8, hn::theme::uiPixels(m_theme, 8));
     m_gap = qMax(2, hn::theme::uiPixels(m_theme, 2));
     m_stripHeight = m_controlHeight + m_verticalMargin * 2;
     setFixedHeight(m_stripHeight);
     for (auto *button : m_buttons) {
+        button->setFont(scaledFont);
         const int w = button == m_style ? m_styleWidth : m_controlWidth;
         button->setFixedSize(w, m_controlHeight);
         button->setIconSize(QSize(m_iconPixels, m_iconPixels));
@@ -172,6 +218,7 @@ void FormattingToolbar::retint()
     for (auto *b : m_buttons) {
         const QColor pressed = m_theme.accentText.isValid() ? m_theme.accentText : palette().color(QPalette::HighlightedText);
         const bool down = b->isDown() || m_openMenus.contains(b->menu());
+        static_cast<FormattingButton *>(b)->setPopupOpen(m_openMenus.contains(b->menu()));
         b->setIcon(hn::theme::icon(b->property("iconName").toString(), down ? pressed : tint, m_iconPixels));
     }
     m_aStrike->setIcon(hn::theme::icon(QStringLiteral("strike"), tint, m_iconPixels));
@@ -229,7 +276,7 @@ void FormattingToolbar::setPluginButtons(const QList<PluginButton> &buttons)
 QSize FormattingToolbar::sizeHint() const
 {
     int width = m_horizontalMargin * 2 + (m_buttons.size() - 1) * m_gap;
-    for (auto *button : m_buttons) width += button == m_style ? m_styleWidth : m_controlWidth;
+    for (auto *button : m_buttons) width += button == m_style ? m_styleWidth : button == m_more ? m_moreWidth : m_controlWidth;
     return QSize(width, m_stripHeight);
 }
 
@@ -333,14 +380,26 @@ bool FormattingToolbar::eventFilter(QObject *object, QEvent *event)
 void FormattingToolbar::updateOverflow()
 {
     if (!m_more || m_overflowActions.size() != m_buttons.size() - 1) return;
-    const int moreWidth = m_controlWidth;
+    const QFontMetrics metrics(font());
+    const int available = qMax(0, width() - 2 * m_horizontalMargin);
+    const int fullWidth = metrics.horizontalAdvance(tr("More formatting")) + m_iconPixels + 24;
+    const int shortWidth = metrics.horizontalAdvance(tr("More")) + m_iconPixels + 24;
+    // Reserve an explicit label at ordinary widths; the same named menu remains
+    // reachable as an icon when the strip has room for only one control.
+    const bool fullLabel = available >= fullWidth + 2 * (m_controlWidth + m_gap);
+    const bool shortLabel = !fullLabel && available >= shortWidth + m_controlWidth;
+    m_more->setText(fullLabel ? tr("More formatting") : shortLabel ? tr("More") : QString());
+    m_more->setToolButtonStyle(fullLabel || shortLabel ? Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly);
+    const int moreWidth = m_moreWidth = fullLabel ? fullWidth : shortLabel ? shortWidth : m_controlWidth;
+    m_more->setFixedSize(moreWidth, m_controlHeight);
     const int capacity = qMax(0, width() - m_horizontalMargin * 2 - moreWidth - m_gap);
     int used = 0;
     for (int i = 0; i < m_buttons.size() - 1; ++i) {
         auto *button = m_buttons[i];
         const int buttonWidth = button == m_style ? m_styleWidth : m_controlWidth;
         const int cost = buttonWidth + (used ? m_gap : 0);
-        const bool show = used + cost <= capacity;
+        const bool styleFitsWithBasics = button != m_style || capacity >= m_styleWidth + 2 * (m_controlWidth + m_gap);
+        const bool show = styleFitsWithBasics && used + cost <= capacity;
         const bool moveFocus = !show && button->hasFocus();
         button->setVisible(show);
         m_overflowActions[i]->setVisible(!show);
@@ -351,7 +410,7 @@ void FormattingToolbar::updateOverflow()
     int x = m_horizontalMargin;
     for (auto *b : m_buttons) {
         if (b == m_more) {
-            b->setGeometry(qMax(m_horizontalMargin, width() - m_horizontalMargin - moreWidth), m_verticalMargin,
+            b->setGeometry(qMax(m_horizontalMargin, qMin(x, width() - m_horizontalMargin - moreWidth)), m_verticalMargin,
                            moreWidth, m_controlHeight);
         } else if (!b->isHidden()) {
             const int buttonWidth = b == m_style ? m_styleWidth : m_controlWidth;
@@ -370,9 +429,14 @@ void FormattingToolbar::resizeEvent(QResizeEvent *event)
 void FormattingToolbar::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), m_theme.bg.isValid() ? m_theme.bg : palette().window().color());
-    p.setPen(m_theme.border.isValid() ? m_theme.border : palette().mid().color());
-    p.drawLine(0, height() - 1, width(), height() - 1);   // hairline, square, flat
+    const auto surfaces = hn::theme::surfaces(m_theme);
+    p.fillRect(rect(), surfaces.editor.isValid() ? surfaces.editor : palette().window().color());
+    p.setRenderHint(QPainter::Antialiasing, m_theme.radius > 0);
+    p.setBrush(surfaces.control.isValid() ? surfaces.control : palette().button().color());
+    p.setPen(surfaces.quietBoundary.isValid() ? surfaces.quietBoundary : palette().mid().color());
+    const QRect group(m_horizontalMargin - 2, m_verticalMargin - 1,
+        qMax(0, m_more->geometry().right() - m_horizontalMargin + 5), m_controlHeight + 2);
+    p.drawRoundedRect(group.adjusted(0, 0, -1, -1), m_theme.radius, m_theme.radius);
 }
 
 } // namespace hn::editor

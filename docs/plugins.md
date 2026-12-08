@@ -30,6 +30,7 @@ These steps use the `hyprnotes` binary with plugin-authoring flags. The same ope
 1. **Scaffold** a working plugin:
 
    ```bash
+   cd ~
    hyprnotes --new-plugin Shout
    ```
 
@@ -60,7 +61,7 @@ These steps use the `hyprnotes` binary with plugin-authoring flags. The same ope
 
    This checks the manifest, size limits, UTF-8, and Lua syntax, then reports dangerous permissions. Exit code 0 means the package passed these checks.
 
-4. **Install it**: in Hyprnotes, open **Plugins**, choose *Install from folder*, and select `~/shout`. The plugin stays **disabled until you approve it**. The dialog shows the author, folder, a SHA-256 digest, each permission in plain language, and the warning above. After approval, *Shout selection* appears in the command palette.
+4. **Install it**: in Hyprnotes, open **Settings → Plugins → Install plugin… → Plugin folder…** and select `~/shout`. The plugin stays **disabled until you approve it**. The dialog shows the author, folder, a SHA-256 digest, each permission in plain language, and the warning above. After approval, *Shout selection* appears in the command palette.
 
 For a terminal install, `hyprnotes --install-plugin PATH` prints permission and trust details, then asks you to type the plugin id. Any other input cancels and removes that package. `--yes-i-trust-this-plugin` skips the prompt; use it only after reviewing the files and permissions. An open app refreshes its Plugins page if it acknowledges the request. Otherwise, the installed plugin appears after restart.
 
@@ -198,7 +199,7 @@ hn.trigger{ pattern = "::sig", replace = function() return "Best regards,\nYour 
 
 ## Settings
 
-Declare settings with `hn.setting{ id, type, default, title }`; the app renders them on your plugin's card and stores the choice, even while the plugin is disabled. Read them with `hn.settings.get(id)` when a callback runs; it returns current choice, so callback behavior can respond to edits without Reload.
+Declare settings with `hn.setting{ id, type, default, title }`; the app renders them on your plugin's card, including while the plugin is disabled. From 0.8, Settings preference fields follow **Apply** and **Discard**. Read them with `hn.settings.get(id)` when a callback runs; it returns the applied choice, so callbacks can use a saved edit without Reload. Earlier Settings versions apply field edits immediately.
 
 ```lua test perms=ui
 hn.setting{ id = "name", type = "string", default = "friend", title = "Who to greet" }
@@ -209,7 +210,7 @@ hn.command{ id = "greet", title = "Greet", run = function()
 end }
 ```
 
-The set of registrations made at load time (for example, whether a trigger exists at all) does not rebuild when a setting changes. If a setting controls registration itself, ask the user to Reload; if it controls what a registered callback does, read it with `hn.settings.get` so change takes effect live.
+The set of registrations made at load time (for example, whether a trigger exists at all) does not rebuild when a setting changes. If a setting controls registration itself, ask the user to Reload; if it controls what a registered callback does, read it with `hn.settings.get` so the applied value takes effect on its next call.
 
 Plugin-private data that is not a setting goes through `hn.storage` (permission `storage`, 1 MiB).
 

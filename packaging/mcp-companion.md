@@ -1,6 +1,6 @@
 # MCP companion packaging interface
 
-This describes the 0.4 companion package and the 0.5 interface. Version 0.6.0 leaves the seven-tool MCP interface unchanged. The installed package remains 0.5.0-1; 0.6.0 source and a verified local package are ready, while the GitHub release entry and signed package assets remain pending. See [testing and validation](../docs/testing.md) for current scope and limits.
+The 0.8 package includes the local stdio companion and its locked production dependencies. The seven tools introduced across 0.4 and 0.5 are unchanged. Settings permission changes now require Apply; the status shows effective access while edits are pending. See [assistant access](../docs/assistants.md) and [testing](../docs/testing.md) for behavior and qualification limits.
 
 The package installs the companion under `/usr/lib/hyprnotes/mcp`:
 

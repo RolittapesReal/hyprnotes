@@ -129,6 +129,7 @@ int main(int argc, char **argv) {
                 hn::app::SettingsDialog settings(&controller);
                 settings.showTab(hn::app::SettingsDialog::kAssistantsTab);
                 if (settings.assistantsReadBox()->isChecked()) settings.assistantsReadBox()->click();
+                settings.applyButton()->click();
                 reply["ok"] = !controller.readAccessStatus().accessEnabled;
                 reply["descriptorPresent"] = QFile::exists(options.readServiceDescriptor);
             } else if (name == QLatin1String("quit")) {

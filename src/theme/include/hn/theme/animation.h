@@ -2,9 +2,9 @@
 #include <algorithm>
 
 namespace hn::theme {
-// Interaction animations run 100-150 ms, or not at all under reduced motion.
+// Short native transitions; reduced motion always applies immediately.
 struct AnimationPolicy {
     bool reduceMotion = false;
-    int duration(int requestedMs = 120) const { return reduceMotion ? 0 : std::clamp(requestedMs, 100, 150); }
+    int duration(int requestedMs = 120) const { return reduceMotion ? 0 : std::clamp(requestedMs, 100, 200); }
 };
 } // namespace hn::theme

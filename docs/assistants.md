@@ -1,10 +1,12 @@
 # Assistant access
 
-Hyprnotes provides read and consent-gated write access through the local `hyprnotes-mcp` stdio companion. The seven-tool interface introduced in 0.5 remains unchanged in 0.7. Access is optional and starts disabled. See [testing and validation](testing.md) for checked client versions and coverage limits.
+Hyprnotes provides read and consent-gated write access through the local `hyprnotes-mcp` stdio companion. The seven-tool interface introduced in 0.5 remains unchanged in 0.8. Access is optional and starts disabled. See [testing and validation](testing.md) for checked client versions and coverage limits.
 
 ## Enable and connect
 
-In **Settings → Assistants**, enable read access for the selected library. Access starts off and remains enabled across app restarts until revoked. Changing the selected folder turns it off. To let an assistant edit notes, enable the separate **Allow assistant editing** setting as well. Editing requires read access and starts disabled.
+In **Settings → Assistants**, select read access for the chosen library, then choose **Apply**. Access starts off and remains enabled across app restarts until revoked. Changing the selected folder turns it off. To let an assistant edit notes, enable the separate **Allow assistant editing** setting as well. Editing requires read access and starts disabled.
+
+In **0.8**, permission checkbox changes stay pending until **Apply**, including turning access off. The status shows the permissions currently in effect. **Discard** cancels pending changes. Applying a different notes folder revokes access; it does not transfer a grant to the new library. See [Settings](settings.md).
 
 Configure your client to launch `hyprnotes-mcp` as a stdio server. For Codex:
 

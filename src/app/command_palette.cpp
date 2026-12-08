@@ -1,6 +1,7 @@
 #include "command_palette.h"
 #include "ui_common.h"
 #include <QApplication>
+#include <QGraphicsDropShadowEffect>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -50,7 +51,10 @@ CommandPalette *CommandPalette::toggle(QWidget *host, const QList<Item> &items, 
 CommandPalette::CommandPalette(QWidget *host, const QList<Item> &items, std::function<void(const QString &)> run)
     : QWidget(host), m_all(items), m_run(std::move(run)), m_host(host) {
     setObjectName("hnPalette");
-    setAttribute(Qt::WA_OpaquePaintEvent);
+    auto *shadow = new QGraphicsDropShadowEffect(this);
+    shadow->setBlurRadius(24);
+    shadow->setOffset(0, 6);
+    setGraphicsEffect(shadow);
     setFocusPolicy(Qt::StrongFocus);
     setAccessibleName(tr("Command palette"));
     m_prevFocus = QApplication::focusWidget();
@@ -84,6 +88,10 @@ void CommandPalette::place() {
 }
 
 void CommandPalette::restyle() {
+    if (auto *shadow = qobject_cast<QGraphicsDropShadowEffect *>(graphicsEffect())) {
+        QColor color(Qt::black); color.setAlpha(ui::theme().dark ? 105 : 35);
+        shadow->setColor(color);
+    }
     m_input->setFont(ui::uiFont(qMax(15, ui::theme().baseSize + 1)));
     m_input->setStyleSheet(QString("QLineEdit { background: transparent; border: none; padding: 0 16px; color: %1; }").arg(ui::theme().text.name()));
     m_inputH = qMax(kInput, m_input->fontMetrics().height() + 16);
@@ -157,15 +165,14 @@ void CommandPalette::mousePressEvent(QMouseEvent *e) {
 void CommandPalette::paintEvent(QPaintEvent *) {
     QPainter p(this);
     const auto &t = ui::theme();
-    p.fillRect(rect(), t.bg);
+    const auto surfaces = hn::theme::surfaces(t);
     const int radius = hn::theme::popupRadius(t);
     p.setRenderHint(QPainter::Antialiasing, radius > 0);
-    p.setPen(QPen(t.text, 1));
-    p.setBrush(t.surface);
+    p.setPen(QPen(surfaces.boundary, 1));
+    p.setBrush(surfaces.overlay);
     p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), radius, radius);
     QPainterPath clip; clip.addRoundedRect(QRectF(rect().adjusted(1, 1, -1, -1)), radius, radius); p.setClipPath(clip);
-    p.fillRect(QRect(0, m_inputH, width(), 1), t.border);
-    p.fillRect(QRect(0, 0, 4, m_inputH), t.accent);
+    p.fillRect(QRect(0, m_inputH, width(), 1), surfaces.quietBoundary);
     if (m_shown.isEmpty()) {
         p.setFont(ui::uiFont(qMax(13, t.baseSize - 1)));
         p.setPen(t.muted);
@@ -177,7 +184,7 @@ void CommandPalette::paintEvent(QPaintEvent *) {
         const Item &it = m_shown[m_top + r];
         const QRect row(1, m_inputH + 1 + r * m_rowH, width() - 2, m_rowH);
         const bool sel = m_top + r == m_sel;
-        if (sel) { p.fillRect(row, t.selection); p.fillRect(QRect(row.left(), row.top(), 3, row.height()), t.accent); }
+        if (sel) { p.setPen(Qt::NoPen); p.setBrush(surfaces.selected); p.drawRoundedRect(row.adjusted(6, 2, -6, -2), t.radius, t.radius); }
         p.setFont(ui::uiFont(qMax(13, t.baseSize - 1), sel ? QFont::DemiBold : QFont::Normal));
         p.setPen(t.text);
         const QFont small = ui::uiFont(qMax(11, t.baseSize - 3), QFont::DemiBold);

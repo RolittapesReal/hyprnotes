@@ -135,6 +135,32 @@ private slots:
         QVERIFY(m);
         QCOMPARE(m->replacement, QString("Howdy"));
     }
+    void settingSaveFailurePreservesPriorValueAndRetries() {
+        Rig r;
+        QVERIFY(r.setup(fixture("hello")));
+        QVERIFY(r.mgr->runCommand("hello:count", &r.note));
+        auto *h = r.mgr->host();
+        QVERIFY(h->setSetting("hello", "greeting", QString("Before")));
+        const QString dataPath = r.env.state() + "/plugin-data/hello.json";
+        const QByteArray priorBytes = readFile(dataPath);
+        QVERIFY(!priorBytes.isEmpty());
+
+        QVERIFY(QFile::remove(dataPath));
+        QVERIFY(QDir().mkpath(dataPath)); // A directory at the target reliably makes QSaveFile commit fail, even as root.
+        QVERIFY(writeFile(dataPath + "/sentinel", priorBytes));
+        QVERIFY(!h->setSetting("hello", "greeting", QString("Failed")));
+        QCOMPARE(h->setting("hello", "greeting").toString(), QString("Before"));
+        QCOMPARE(readFile(dataPath + "/sentinel"), priorBytes);
+
+        QVERIFY(QFile::remove(dataPath + "/sentinel"));
+        QVERIFY(QDir(dataPath).removeRecursively());
+        QVERIFY(h->setSetting("hello", "greeting", QString("After")));
+        h->unload("hello");
+        QCOMPARE(h->setting("hello", "greeting").toString(), QString("After"));
+        const auto saved = QJsonDocument::fromJson(readFile(dataPath)).object();
+        QCOMPARE(saved.value("kv").toObject().value("n").toInt(), 1);
+        QCOMPARE(saved.value("settings").toObject().value("greeting").toString(), QString("After"));
+    }
     void triggers() {
         Rig r;
         QVERIFY(r.setup(fixture("hello")));

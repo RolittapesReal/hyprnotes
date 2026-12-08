@@ -3,7 +3,7 @@
 Files: `hyprnotes.lua` (Lua config, Hyprland 0.56.2+), `hyprnotes.conf` (hyprlang, 0.53+ `windowrule = match:...` form).
 Include ONE of them from your config (`dofile(...)` / `source = ...`). They only add app-specific rules and two example
 bindings; animations, focus behavior and your other binds are untouched. Autostart is commented out: prefer the in-app
-setting (XDG autostart, `hyprnotes --background`), or uncomment the `exec-once` / `hl.on("hyprland.start", ...)` line.
+setting followed by Apply (XDG autostart, `hyprnotes --background`), or uncomment the `exec-once` / `hl.on("hyprland.start", ...)` line.
 
 ## How windows are matched
 Qt sets one Wayland app-id per process (`hyprnotes`), so role + instance token are encoded in the first window title
@@ -11,7 +11,7 @@ Qt sets one Wayland app-id per process (`hyprnotes`), so role + instance token a
 which rules match (`initial_title`) before the first frame, so stickies are floating from creation (no tiled flash).
 The app then sets the real title; identity lookup uses pid + class + initialTitle, never the current title.
 
-## Verified on this machine (Hyprland 0.56.2, Lua config, read-only / own window only)
+## Recorded checks (Hyprland 0.56.2, Lua config, isolated test window)
 - `Hyprland --verify-config -c hyprnotes.lua` -> `config ok`; the same command rejects an unknown rule field and an unknown
   `hl.dsp.*` function, so the check does exercise field names.
 - `Hyprland --verify-config -c hyprnotes.conf` -> `config ok` (and rejects `bogus on`), so the hyprlang form parses.

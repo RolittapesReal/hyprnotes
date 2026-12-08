@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QFontInfo>
 #include <cmath>
 #include <hn/theme/animation.h>
 #include <hn/theme/theme.h>
@@ -30,6 +31,12 @@ class ThemeTest : public QObject {
 private slots:
     void initTestCase() { qputenv("XDG_CONFIG_HOME", cfg.path().toUtf8()); }
 
+    void modernistResolvesTheBundledFont() {
+        const Theme t = loadTheme("modernist", false);
+        QCOMPARE(t.fontFamily, QStringLiteral("DM Sans"));
+        QFont font(t.fontFamily); font.setPixelSize(t.baseSize);
+        QCOMPARE(QFontInfo(font).family(), t.fontFamily);
+    }
     void contrastAA_data() { QTest::addColumn<bool>("dark"); QTest::newRow("light") << false; QTest::newRow("dark") << true; }
     void contrastAA() {
         QFETCH(bool, dark);
@@ -44,13 +51,25 @@ private slots:
         QCOMPARE(t.radius, 4);
         QCOMPARE(t.borderWidth, 1);
         QCOMPARE(t.padding % 2, 0);
+        const SurfacePalette s = surfaces(t);
+        if (dark) {
+            QCOMPARE(s.base, QColor("#161618")); QCOMPARE(s.navigation, QColor("#19191B"));
+            QCOMPARE(s.list, QColor("#202022")); QCOMPARE(s.editor, QColor("#252527"));
+            QCOMPARE(s.overlay, QColor("#343437")); QCOMPARE(s.selected, QColor("#403332"));
+        } else {
+            QCOMPARE(s.base, QColor("#EAE8E1")); QCOMPARE(s.navigation, QColor("#E6E4DC"));
+            QCOMPARE(s.list, QColor("#EFEEE8")); QCOMPARE(s.editor, QColor("#FFFEFB"));
+            QCOMPARE(s.overlay, QColor("#FFFFFF")); QCOMPARE(s.selected, QColor("#EEE4DE"));
+        }
     }
     void stylesheetHasNoEffects() {
         const QString s = styleSheetFor(loadTheme("modernist", false));
         for (const char *w : std::initializer_list<const char *>{"QPushButton", "QToolButton", "QLineEdit", "QMenu", "QScrollBar", "QComboBox", "QListView", "QTreeView", "QTabBar", "QToolTip", "QCheckBox", "QDialog", "QStatusBar"})
             QVERIFY2(s.contains(w), w);
         QVERIFY(!s.contains("gradient")); QVERIFY(!s.contains("shadow")); QVERIFY(!s.contains("@"));
-        QVERIFY(s.contains(QLatin1String("d92e18")));
+        QVERIFY(s.contains(QLatin1String("ac4936")));
+        QVERIFY(!s.contains(QLatin1String("letter-spacing")));
+        QCOMPARE(labelFont(loadTheme("modernist", false)).capitalization(), QFont::MixedCase);
     }
     void customRadiiKeepSquareAndDerivePopups() {
         QCOMPARE(Theme{}.radius, 0);
@@ -68,6 +87,8 @@ private slots:
         QVERIFY2(lastThemeError().isEmpty(), qPrintable(lastThemeError()));
         QCOMPARE(l.accent, QColor("#0055FF")); QCOMPARE(l.baseSize, 16);
         QCOMPARE(l.bg, loadTheme("modernist", false).bg);          // partial: inherited
+        const SurfacePalette custom = surfaces(l);
+        QCOMPARE(custom.base, l.bg); QCOMPARE(custom.editor, l.surface);
         QCOMPARE(loadTheme("mine", true).bg, QColor("#000000"));
         QCOMPARE(loadTheme("mine", true).accent, loadTheme("modernist", true).accent);
     }
@@ -95,7 +116,8 @@ private slots:
     }
     void iconsAllNamesAndDpr() {
         const QStringList names{"bold","italic","strike","code","h1","list-ul","list-ol","check","quote","link","close","pin","popout",
-                                "popin","search","plus","more","tag","folder","source","visual"};
+                                "popin","search","plus","more","tag","folder","source","visual","sticky","organizer","format","chevron-down",
+                                "appearance","note","plugin","key","shield","edit"};
         for (const auto &n : names) {
             QIcon ic = icon(n, Qt::black);
             QVERIFY2(!ic.isNull(), qPrintable(n));
@@ -116,7 +138,7 @@ private slots:
     }
     void animationPolicy() {
         AnimationPolicy p;
-        QCOMPARE(p.duration(10), 100); QCOMPARE(p.duration(120), 120); QCOMPARE(p.duration(900), 150);
+        QCOMPARE(p.duration(10), 100); QCOMPARE(p.duration(120), 120); QCOMPARE(p.duration(900), 200);
         p.reduceMotion = true; QCOMPARE(p.duration(120), 0);
     }
     void fontFamilyThatBreaksStylesheetIsRejected() {   // D11
@@ -132,7 +154,7 @@ private slots:
     }
     void applyDoesNotCrash() {
         applyTheme(loadTheme("modernist", true));
-        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#111111"));
+        QCOMPARE(qApp->palette().color(QPalette::Window), QColor("#161618"));
     }
 };
 int main(int argc, char **argv) { QApplication a(argc, argv); ThemeTest t; return QTest::qExec(&t, argc, argv); }

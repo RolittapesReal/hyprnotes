@@ -57,6 +57,7 @@ public:
     void flush();                   // save now if dirty
     std::optional<SaveSubmission> flushWithRevision(std::function<void(const SaveSubmission &)> onSubmitted = {});
     void requestClose();            // flush; closeReady() when clean, closeRefused() when it cannot be
+    void cancelClose() { m_closing = false; }
     void discard();                 // explicit user discard: drop local work and the recovery copy
     bool enableSecureSaves(const hn::core::ConditionalSnapshot &expectedDisk, QString *error = nullptr);
 

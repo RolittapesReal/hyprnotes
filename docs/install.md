@@ -11,10 +11,10 @@ uname -m          # x86_64
 pacman --version  # prints the pacman banner
 ```
 
-pacman pulls in the runtime libraries for you: `qt6-base`, `qt6-svg`, `qt6-wayland`, `md4c`, `sqlite` (3.35 or newer; older versions make search report "unavailable" instead of returning nothing), `lua`, `libarchive`, `libglvnd`, `gcc-libs`, `glibc` and Node.js 20 or newer. Building the package yourself also needs `git`, `base-devel`, `cmake`, `ninja` and npm:
+pacman pulls in the runtime libraries for you: `qt6-base`, `qt6-svg`, `qt6-wayland`, `md4c`, `sqlite` (3.35 or newer; older versions make search report "unavailable" instead of returning nothing), `lua`, `libarchive`, `libglvnd`, `gcc-libs`, `glibc` and Node.js 20 or newer. Building from source needs the development tools and these libraries installed before makepkg starts:
 
 ```sh
-sudo pacman -S --needed git base-devel cmake ninja nodejs npm
+sudo pacman -S --needed git base-devel cmake ninja qt6-base qt6-svg qt6-wayland md4c sqlite lua libarchive libglvnd nodejs npm
 ```
 
 A tray icon needs a desktop StatusNotifier host. Waybar provides one when its `tray` module is enabled. Hyprnotes also works without a tray host; open it from the app drawer.
@@ -25,9 +25,7 @@ Choose the method that fits what you have. Each installs the same pacman package
 
 ### 1. A release package
 
-Version 0.7.0 is a beta candidate. A local package build does not publish a release. Use the source-build route below unless the release page provides the package and signature you need.
-
-Use this route once the release page provides the signed package files listed below.
+Version 0.8.0 is being prepared for release. Use the source-build route below until its signed package assets are available. The commands in this section apply only once the release page provides all the listed files; a version number in a checkout is not proof they have been published.
 
 1. Download these three files from the [releases page](https://github.com/RolittapesReal/hyprnotes/releases) into one folder: the `hyprnotes-<version>-1-x86_64.pkg.tar.zst` package, its `.sig` file and `release-key.asc`.
 2. Import the signing key and look at its fingerprint. It must read `1B42F4BE4E8C0722BE5D6EBD40A7D03B60FA39B5`. Stop if it doesn't:
@@ -41,14 +39,14 @@ Use this route once the release page provides the signed package files listed be
 3. Verify the package against the signature. You should see `Good signature` and the same fingerprint:
 
    ```sh
-   gpg --verify hyprnotes-0.6.0-1-x86_64.pkg.tar.zst.sig hyprnotes-0.6.0-1-x86_64.pkg.tar.zst
+   gpg --verify hyprnotes-0.8.0-1-x86_64.pkg.tar.zst.sig hyprnotes-0.8.0-1-x86_64.pkg.tar.zst
    ```
 
    gpg may also warn that the key is not certified with a trusted signature. That is normal for a key you haven't signed yourself; the fingerprint match is the check that counts.
 4. Install it. pacman shows what it will do and asks before it continues:
 
    ```sh
-   sudo pacman -U hyprnotes-0.6.0-1-x86_64.pkg.tar.zst
+   sudo pacman -U hyprnotes-0.8.0-1-x86_64.pkg.tar.zst
    ```
 
 ### 2. The bootstrap script
@@ -58,10 +56,10 @@ Use this route once the release page provides the signed package files listed be
 ```sh
 git clone https://github.com/RolittapesReal/hyprnotes.git
 cd hyprnotes
-HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.6.0 bash packaging/bootstrap/install.sh
+HYPRNOTES_RELEASE_URL=https://github.com/RolittapesReal/hyprnotes/releases/download/v0.8.0 bash packaging/bootstrap/install.sh
 ```
 
-The URL is an example for version 0.6.0. Use it only if that release provides all the required signed files; otherwise build from source. A Git tag alone is not a downloadable package release.
+The URL is an example for version 0.8.0. Use it only if that release provides all the required signed files; otherwise build from source. A Git tag alone is not a downloadable package release.
 
 The script has the release signing key's fingerprint built in (`1B42F4BE4E8C0722BE5D6EBD40A7D03B60FA39B5`). It downloads from the matching release page.
 
@@ -136,18 +134,19 @@ Removal leaves your notes, settings, recovery files and installed plugins in pla
 | Path | What it is |
 | --- | --- |
 | `/usr/bin/hyprnotes` | the program |
+| `/usr/bin/hyprnotes-mcp`, `/usr/lib/hyprnotes/mcp/` | the local companion and locked production dependencies |
 | `/usr/share/applications/hyprnotes.desktop` | launcher, with a "New Note" action |
 | `/usr/share/icons/hicolor/…/apps/hyprnotes.png`, `scalable/apps/hyprnotes.svg` | icons (16, 32, 48, 128 and 256 px) |
 | `/usr/share/hyprnotes/` | example theme, autostart template, Hyprland snippets, example plugins and the native-plugin example |
 | `/usr/include/hyprnotes/mod_api.h` | header for native plugins |
-| `/usr/share/doc/hyprnotes/`, `/usr/share/licenses/hyprnotes/` | docs and the MIT license |
+| `/usr/share/doc/hyprnotes/`, `/usr/share/licenses/hyprnotes/` | guides, Hyprnotes MIT licence and bundled DM Sans OFL licence |
 
 ## Setting up your desktop
 
 The package leaves your desktop configuration alone. Set up any of these yourself:
 
 - **Waybar:** add `"tray"` to one of your module lists.
-- **Autostart:** switch it on in Settings, or copy `/usr/share/hyprnotes/autostart/hyprnotes.desktop` into `~/.config/autostart/`.
+- **Autostart:** switch it on in Settings and choose Apply, or copy `/usr/share/hyprnotes/autostart/hyprnotes.desktop` into `~/.config/autostart/`.
 - **Hyprland:** `source` or `dofile` one of the snippets in `/usr/share/hyprnotes/hyprland/`. Its README says which one fits your config.
 - **Plugins:** try the examples in `/usr/share/hyprnotes/examples/plugins/` from Settings, Plugins. Read the warning in the dialog first. To build the native example, run `cmake -S /usr/share/hyprnotes/examples/mods/uppercase-selection -B /tmp/mod -DHN_MOD_INCLUDE=/usr/include`.
 

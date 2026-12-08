@@ -24,6 +24,7 @@ QVariant NoteListModel::data(const QModelIndex &i, int role) const {
     case MtimeRole: return QDateTime::fromMSecsSinceEpoch(r.mtimeMs);
     case DirtyRole: return r.dirty;
     case ColorRole: return colorOf ? colorOf(r.relPath) : 0;
+    case ColorValueRole: return colorValueOf ? colorValueOf(r.relPath) : ui::noteColor(0);
     case OpenRole: return isOpen ? isOpen(r.relPath) : false;
     }
     return {};
@@ -66,9 +67,9 @@ struct NoteRowMetrics {
     int snippetH = qMax(18, QFontMetrics(ui::chromeFont(12)).height() + 4);
     int actionSide = qMax(24, ui::chromePx(16) + 8);
     int metaH = qMax(actionSide, QFontMetrics(ui::chromeFont(11)).height() + 6);
-    int snippetY = 12 + titleH + 2;
-    int metaY = snippetY + snippetH + 3;
-    int height = qMax(NoteDelegate::kRowHeight, metaY + metaH + 1);
+    int snippetY = 10 + titleH + 1;
+    int metaY = snippetY + snippetH + 2;
+    int height = qMax(NoteDelegate::kRowHeight, metaY + metaH);
 };
 }
 
@@ -82,39 +83,32 @@ QRect NoteDelegate::actionRect(const QRect &row) {
 void NoteDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const {
     const auto &t = ui::theme();
     const QRect r = o.rect;
+    const auto role = hn::theme::surfaces(t);
     const NoteRowMetrics metrics;
     const bool sel = o.state & QStyle::State_Selected, hover = o.state & QStyle::State_MouseOver;
     p->save();
-    p->fillRect(r, sel ? t.selection : (hover ? t.surface : t.bg));
-    p->fillRect(QRect(r.left(), r.bottom(), r.width(), 1), t.border);
-    p->fillRect(QRect(r.left(), r.top(), sel ? 6 : 4, r.height() - 1), ui::noteColor(i.data(NoteListModel::ColorRole).toInt()));
-
-    const int x = r.left() + 20, right = r.right() - 16;
-    const QString time = ui::relativeTime(i.data(NoteListModel::MtimeRole).toDateTime());
-    p->setFont(ui::chromeFont(12));
-    const int timeW = p->fontMetrics().horizontalAdvance(time);
-    p->setPen(t.muted);
-    p->drawText(QRect(right - timeW, r.top() + 12, timeW, metrics.titleH), Qt::AlignVCenter | Qt::AlignRight, time);
-    int titleRight = right - timeW - 12;
-    if (i.data(NoteListModel::OpenRole).toBool()) {
-        const QFont lf = ui::chromeLabelFont(9);
-        p->setFont(lf);
-        const QString open = QObject::tr("OPEN");
-        const int w = QFontMetrics(lf).horizontalAdvance(open) + 12;
-        const QRect chip(titleRight - w, r.top() + 12, w, qMax(16, QFontMetrics(lf).height() + 2));
-        p->fillRect(chip, t.accent);
-        p->setPen(t.accentText);
-        p->drawText(chip, Qt::AlignCenter, open);
-        titleRight -= w + 8;
+    p->fillRect(r, role.list);
+    if (sel || hover) {
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setPen(Qt::NoPen);
+        p->setBrush(sel ? role.selected : role.hover);
+        p->drawRoundedRect(r.adjusted(4, 2, -4, -2), t.radius, t.radius);
     }
+
+    const int x = r.left() + 32, right = r.right() - 16;
+    p->setPen(Qt::NoPen);
+    p->setBrush(i.data(NoteListModel::ColorValueRole).value<QColor>());
+    p->drawEllipse(QPointF(r.left() + 18, r.top() + 10 + metrics.titleH / 2.0), 3.0, 3.0);
+    const QString time = ui::relativeTime(i.data(NoteListModel::MtimeRole).toDateTime());
+    int titleRight = right;
     if (i.data(NoteListModel::DirtyRole).toBool()) { p->fillRect(QRect(titleRight - 8, r.top() + 18, 8, 8), t.accent); titleRight -= 16; }
 
-    QFont tf = ui::chromeFont(14, QFont::Bold);
+    QFont tf = ui::chromeFont(14, sel ? QFont::DemiBold : QFont::Normal);
     p->setFont(tf);
     p->setPen(t.text);
     QString title = i.data(NoteListModel::TitleRole).toString();
     if (title.isEmpty()) title = QObject::tr("Untitled");
-    p->drawText(QRect(x, r.top() + 12, qMax(0, titleRight - x), metrics.titleH), Qt::AlignVCenter | Qt::AlignLeft, QFontMetrics(tf).elidedText(title, Qt::ElideRight, qMax(0, titleRight - x)));
+    p->drawText(QRect(x, r.top() + 10, qMax(0, titleRight - x), metrics.titleH), Qt::AlignVCenter | Qt::AlignLeft, QFontMetrics(tf).elidedText(title, Qt::ElideRight, qMax(0, titleRight - x)));
 
     p->setFont(ui::chromeFont(12));
     p->setPen(t.muted);
@@ -122,28 +116,29 @@ void NoteDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMode
     p->drawText(QRect(x, r.top() + metrics.snippetY, qMax(0, right - x), metrics.snippetH), Qt::AlignVCenter | Qt::AlignLeft,
                 p->fontMetrics().elidedText(snip.isEmpty() ? QObject::tr("No content yet") : snip, Qt::ElideRight, qMax(0, right - x)));
 
-    // meta: FOLDER  #tag #tag
-    int mx = x;
-    const QString folder = i.data(NoteListModel::FolderRole).toString();
-    const QFont lf = ui::chromeLabelFont(10);
-    p->setFont(lf);
+    // The title owns its line; secondary location, time and tags share the
+    // quiet metadata line. Full title/path/tags remain in the model tooltip.
+    const QString folder = i.data(NoteListModel::FolderRole).toString().section('/', -1);
+    QStringList metadata;
+    if (!folder.isEmpty()) metadata << folder;
+    metadata << time;
+    if (i.data(NoteListModel::OpenRole).toBool()) metadata << QObject::tr("Sticky open");
+    const auto tags = i.data(NoteListModel::TagsRole).toStringList();
+    if (!tags.isEmpty()) metadata << tags.join(QStringLiteral(", "));
+    p->setFont(ui::chromeFont(11));
     p->setPen(t.muted);
-    if (!folder.isEmpty()) {
-        const QString f = QFontMetrics(lf).elidedText(folder.section('/', -1), Qt::ElideRight, 96);
-        p->drawText(QRect(mx, r.top() + metrics.metaY, 96, metrics.metaH), Qt::AlignVCenter | Qt::AlignLeft, f);
-        mx += QFontMetrics(lf).horizontalAdvance(f) + 12;
-    }
-    const QStringList tags = i.data(NoteListModel::TagsRole).toStringList();
-    const int actionW = metrics.actionSide + 12;
-    if (!tags.isEmpty() && right - mx - actionW > 24) ui::paintTagChips(p, QRect(mx, r.top() + metrics.metaY, right - mx - actionW, metrics.metaH), tags, -1, sel);
+    const int actionW = (hover || sel) ? metrics.actionSide + 12 : 0;
+    const int metaWidth = qMax(0, right - x - actionW);
+    p->drawText(QRect(x, r.top() + metrics.metaY, metaWidth, metrics.metaH), Qt::AlignVCenter | Qt::AlignLeft,
+        p->fontMetrics().elidedText(metadata.join(QStringLiteral(" · ")), Qt::ElideRight, metaWidth));
 
     if (hover || sel) {
         const QRect a = actionRect(r);
         const auto *view = qobject_cast<const QAbstractItemView *>(o.widget);
         const QPoint cur = view ? view->viewport()->mapFromGlobal(QCursor::pos()) : QPoint(-1, -1);
         const bool inv = hover && a.contains(cur);
-        if (inv) p->fillRect(a, t.text);
-        p->drawPixmap(a.left() + 4, a.top() + 4, ui::icon("popout", inv ? t.bg : t.text, ui::chromePx(16)).pixmap(QSize(ui::chromePx(16), ui::chromePx(16)), p->device()->devicePixelRatioF()));
+        if (inv) p->fillRect(a, role.hover);
+        p->drawPixmap(a.left() + 4, a.top() + 4, ui::icon("sticky", t.text, ui::chromePx(16)).pixmap(QSize(ui::chromePx(16), ui::chromePx(16)), p->device()->devicePixelRatioF()));
     }
     if ((o.state & QStyle::State_HasFocus) && sel) ui::paintFocusRing(p, QRect(r.left(), r.top(), r.width(), r.height() - 1));
     p->restore();
@@ -191,7 +186,8 @@ void RailDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMode
     const RailItem &it = m->item(i.row());
     const QRect r = o.rect;
     p->save();
-    p->fillRect(r, t.bg);
+    const auto role = hn::theme::surfaces(t);
+    p->fillRect(r, role.navigation);
     if (it.kind == RailItem::Header) {
         p->setFont(ui::chromeLabelFont(10));
         p->setPen(t.muted);
@@ -200,19 +196,23 @@ void RailDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMode
         return;
     }
     const bool sel = o.state & QStyle::State_Selected, hover = o.state & QStyle::State_MouseOver;
-    if (sel) { p->fillRect(r, t.selection); p->fillRect(QRect(r.left(), r.top(), 3, r.height()), t.accent); }
-    else if (hover) p->fillRect(r, t.surface);
-    int x = r.left() + 16 + it.depth * 12;
-    const QString ic = it.kind == RailItem::Folder ? "folder" : it.kind == RailItem::Tag ? "tag" : "search";
-    const int iconSide = ui::chromePx(16);
-    if (it.kind != RailItem::All) p->drawPixmap(x, r.top() + (r.height() - iconSide) / 2,
-        ui::icon(ic, sel ? t.text : t.muted, iconSide).pixmap(QSize(iconSide, iconSide), p->device()->devicePixelRatioF()));
-    else {
-        const int mark = ui::chromePx(10);
-        p->fillRect(QRect(x + (iconSide - mark) / 2, r.top() + (r.height() - mark) / 2, mark, mark), sel ? t.accent : t.muted);
+    if (sel || hover) {
+        const QColor fill = sel ? role.active : role.hover;
+        const int inset = ui::chromePx(6);
+        const QRect activeRect = r.adjusted(inset, 2, -inset, -2);
+        p->setRenderHint(QPainter::Antialiasing, t.radius > 0);
+        p->setPen(Qt::NoPen);
+        p->setBrush(fill);
+        const qreal radius = qMax(4, t.radius);
+        p->drawRoundedRect(activeRect, radius, radius);
     }
+    int x = r.left() + 16 + it.depth * 12;
+    const QString ic = it.kind == RailItem::Folder ? "folder" : it.kind == RailItem::Tag ? "tag" : "sticky";
+    const int iconSide = ui::chromePx(16);
+    p->drawPixmap(x, r.top() + (r.height() - iconSide) / 2,
+        ui::icon(ic, sel ? t.text : t.muted, iconSide).pixmap(QSize(iconSide, iconSide), p->device()->devicePixelRatioF()));
     x += iconSide + 10;
-    p->setFont(ui::chromeFont(13, sel ? QFont::Bold : QFont::DemiBold));
+    p->setFont(ui::chromeFont(13, sel ? QFont::DemiBold : QFont::Normal));
     p->setPen(t.text);
     int right = r.right() - 16;
     if (it.count >= 0) {
@@ -222,7 +222,7 @@ void RailDelegate::paint(QPainter *p, const QStyleOptionViewItem &o, const QMode
         const int w = p->fontMetrics().horizontalAdvance(c);
         p->drawText(QRect(right - w, r.top(), w, r.height()), Qt::AlignVCenter | Qt::AlignRight, c);
         right -= w + 8;
-        p->setFont(ui::chromeFont(13, sel ? QFont::Bold : QFont::DemiBold));
+        p->setFont(ui::chromeFont(13, sel ? QFont::DemiBold : QFont::Normal));
         p->setPen(t.text);
     }
     p->drawText(QRect(x, r.top(), qMax(0, right - x), r.height()), Qt::AlignVCenter | Qt::AlignLeft, p->fontMetrics().elidedText(it.label, Qt::ElideRight, qMax(0, right - x)));

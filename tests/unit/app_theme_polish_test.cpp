@@ -127,9 +127,11 @@ private slots:
     }
 
     void menuItemsAreInsetFromThePopupEdge() {
-        const auto sheet = hn::theme::styleSheetFor(hn::theme::loadTheme("modernist", true));
+        const auto theme = hn::theme::loadTheme("modernist", true);
+        const auto sheet = hn::theme::styleSheetFor(theme);
         QVERIFY(sheet.contains("QMenu { background:") && sheet.contains("padding: 6px; }"));
-        QVERIFY(sheet.contains("QMenu::item { padding: 6px 28px 6px 14px;"));
+        QVERIFY(sheet.contains(QString("QMenu::item { padding: 6px 18px 6px 16px; margin: 1px 3px; border-radius: %1px; }").arg(theme.radius)));
+        QVERIFY(sheet.contains("QMenu::icon { left: 8px; }"));
     }
 
     void widgetFontSurvivesWindowPolish() {
@@ -178,7 +180,8 @@ private slots:
         QCOMPARE(label->font().family(), custom.family());
         QCOMPARE(label->font().pixelSize(), 21);
         QCOMPARE(label->font().letterSpacing(), custom.letterSpacing());
-        QCOMPARE(label->font().capitalization(), QFont::AllUppercase);
+        QCOMPARE(custom.capitalization(), QFont::MixedCase);
+        QCOMPARE(label->font().capitalization(), custom.capitalization());
         QCOMPARE(label->font().weight(), QFont::Bold);
         QWidget fresh;
         auto *freshLayout = new QVBoxLayout(&fresh);
@@ -308,12 +311,17 @@ private slots:
         }
         const QColor fill = image.pixelColor(qRound(4 * image.devicePixelRatio()), image.height() / 2);
         const QColor text = tooltip->palette().color(QPalette::WindowText);
+        const auto popup = hn::theme::surfaces(theme);
+        const QString tooltipRule = QString("QToolTip { background: %1; color: %2; border: %3px solid %4;")
+            .arg(popup.overlay.name(), theme.text.name()).arg(theme.borderWidth).arg(popup.boundary.name());
         QToolTip::hideText();
         QTRY_VERIFY(!QToolTip::isVisible());
-        QCOMPARE(fill, theme.surface);
+        QCOMPARE(fill, popup.overlay);
         QCOMPARE(text, theme.text);
-        QCOMPARE(qApp->palette().color(QPalette::ToolTipBase), theme.surface);
+        QCOMPARE(qApp->palette().color(QPalette::ToolTipBase), popup.overlay);
         QCOMPARE(qApp->palette().color(QPalette::ToolTipText), theme.text);
+        QVERIFY(hn::theme::contrastRatio(text, fill) >= 4.5);
+        QVERIFY(hn::theme::styleSheetFor(theme).contains(tooltipRule));
     }
 
     void roundedControlsKeepDocumentSurfacesSquare() {
@@ -329,6 +337,7 @@ private slots:
         for (int radius : {0, 4, 10}) {
             auto theme = hn::theme::loadTheme("modernist", false);
             theme.radius = radius;
+            const auto popup = hn::theme::surfaces(theme);
             hn::theme::applyTheme(theme);
             QTRY_COMPARE(host.styleSheet(), hn::theme::styleSheetFor(theme));
             QTRY_COMPARE(menu.styleSheet(), hn::theme::styleSheetFor(theme));
@@ -339,8 +348,11 @@ private slots:
             line.clearFocus();
             const QColor controlCorner = line.grab().toImage().pixelColor(0, 0);
             const QColor popupCorner = menu.grab().toImage().pixelColor(0, 0);
-            if (radius == 0) { QCOMPARE(controlCorner, theme.border); QCOMPARE(popupCorner, theme.border); }
-            else { QVERIFY(controlCorner != theme.border); QVERIFY(popupCorner != theme.border); }
+            const QString popupRule = QString("QMenu { background: %1; color: %2; border: %3px solid %4;")
+                .arg(popup.overlay.name(), theme.text.name()).arg(theme.borderWidth).arg(popup.boundary.name());
+            QVERIFY(menu.styleSheet().contains(popupRule));
+            if (radius == 0) { QCOMPARE(controlCorner, theme.border); QCOMPARE(popupCorner, popup.boundary); }
+            else { QVERIFY(controlCorner != theme.border); QVERIFY(popupCorner != popup.boundary); }
         }
     }
 

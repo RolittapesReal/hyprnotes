@@ -31,8 +31,14 @@ WrappingButton::WrappingButton(const QString &text, QWidget *parent) : QPushButt
 }
 bool WrappingButton::hasHeightForWidth() const { return true; }
 // 24px of padding, plus room for the menu indicator when the button opens a menu.
-static int labelPad(const QPushButton *b) { return b->menu() ? 44 : 24; }
-int WrappingButton::heightForWidth(int width) const { return qMax(32, textSize(font(), text(), width - labelPad(this)).height() + 8); }
+static int labelPad(const QPushButton *b) {
+    const int iconSpace = b->icon().isNull() ? 0 : b->iconSize().width() + 8;
+    return (b->menu() ? 44 : 24) + iconSpace;
+}
+int WrappingButton::heightForWidth(int width) const {
+    // Styled minimums include padding and borders; setGeometry cannot shrink below them.
+    return qMax(minimumHeight(), qMax(32, textSize(font(), text(), width - labelPad(this)).height() + 8));
+}
 QSize WrappingButton::sizeHint() const {
     const int w = textSize(font(), text(), 100000).width() + labelPad(this);
     return {w, heightForWidth(w)};
@@ -69,6 +75,7 @@ void WrappingButton::paintEvent(QPaintEvent *) {
 }
 
 ActionRow::ActionRow(QWidget *parent) : QWidget(parent) {
+    setProperty("hnRole", "layout");
     QSizePolicy policy(QSizePolicy::Preferred, QSizePolicy::Preferred); policy.setHeightForWidth(true); setSizePolicy(policy);
     installEventFilter(this);
 }

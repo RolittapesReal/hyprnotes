@@ -41,6 +41,8 @@ NoteEditor::NoteEditor(QWidget *parent) : QWidget(parent)
 {
     m_vis = new VisualEdit(&m_rec, this);
     m_src = new SourceEdit(&m_rec, this);
+    m_vis->setPlaceholderText(tr("What’s on your mind?\n\nStart typing. You can sort it out later."));
+    m_src->setPlaceholderText(tr("Write your note in Markdown…"));
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     m_stack = new QStackedLayout();
@@ -414,7 +416,7 @@ void NoteEditor::applyModeState(Mode m, const QString &text)
     const int fn = fromDoc->blockCount();
     if (m == Mode::Visual) setVisualContent(text);
     else setSourceContent(text);
-    switchTo(m, m == Mode::Source ? tr("Source mode (selected)") : QString());
+    switchTo(m, m == Mode::Source ? tr("Source mode (selected)") : QString(), false);
     mapCursor(fb, fn, m == Mode::Visual ? m_vis->document() : m_src->document(), activeEdit());
 }
 
@@ -425,26 +427,35 @@ bool NoteEditor::setMode(Mode target)
         emit switchRefused(tr("Invalid UTF-8 note: convert it before switching modes."));
         return false;
     }
+    const QByteArray exactBytes = toMarkdownBytes();
+    const auto retainExactBytes = [this, &exactBytes] {
+        m_exactBytes = exactBytes;
+        m_exactRev = m_rec.revision();
+    };
     QString before, after;
     if (target == Mode::Source) {
-        before = after = m_rec.revision() == m_origRev ? decoded(m_orig.mid(m_bom ? 3 : 0))
-                                                        : exportMarkdown(m_vis->document());
+        const QByteArray body = exactBytes.startsWith("\xEF\xBB\xBF") ? exactBytes.mid(3) : exactBytes;
+        before = after = decoded(body);
     } else {
         before = m_src->toPlainText();
         if (auto cls = hn::core::classifyMarkdown(before.toUtf8(), kVisualLimit); !cls.visual) {
+            retainExactBytes();
             emit switchRefused(cls.reason);
             return false;
         }
         setVisualContent(before);   // the hidden visual document is rebuilt; the source stays current on failure
         if (const QString p = roundTripProblem(before); !p.isEmpty()) {
+            retainExactBytes();
             emit switchRefused(p);
             return false;
         }
         after = exportMarkdown(m_vis->document());
     }
-    if (qint64(before.size() + after.size()) * 2 > TxHistory::kMaxBytes / 2) {
+    if (qint64(before.size() + after.size()) * 2 + qint64(exactBytes.size()) * 2 + 256
+        > TxHistory::kMaxBytes / 2) {
         QString err;
         if (!m_rec.history().canSpill(&err)) {
+            retainExactBytes();
             emit switchRefused(tr("Cannot keep a recovery copy on disk (%1); mode switch not applied.").arg(err));
             emit historyWarning(err);
             return false;
@@ -460,10 +471,15 @@ bool NoteEditor::setMode(Mode target)
     tx.modeTo = int(target);
     tx.textBefore = before;
     tx.textAfter = after;
-    switchTo(target, target == Mode::Source ? tr("Source mode (selected)") : QString());
+    tx.bytesBefore = exactBytes;
+    tx.bytesAfter = exactBytes;
+    switchTo(target, target == Mode::Source ? tr("Source mode (selected)") : QString(), false);
     mapCursor(fb, fn, target == Mode::Visual ? m_vis->document() : m_src->document(), activeEdit());
     m_rec.pushModeTx(std::move(tx));
+    m_exactBytes = exactBytes;
+    m_exactRev = m_rec.revision() + 1;
     m_rec.touch();
+    notifyModeChanged();
     return true;
 }
 
@@ -484,7 +500,10 @@ bool NoteEditor::undo()
     if (h.peekUndo()->kind == TxKind::ModeSwitch) {
         const Tx t = h.takeForUndo();
         applyModeState(Mode(t.modeFrom), t.textBefore);
+        m_exactBytes = t.bytesBefore;
+        m_exactRev = m_rec.revision() + 1;
         m_rec.touch();
+        notifyModeChanged();
         return true;
     }
     const Tx *pending = h.peekUndo();
@@ -511,7 +530,10 @@ bool NoteEditor::redo()
     if (h.peekRedo()->kind == TxKind::ModeSwitch) {
         const Tx t = h.takeForRedo();
         applyModeState(Mode(t.modeTo), t.textAfter);
+        m_exactBytes = t.bytesAfter;
+        m_exactRev = m_rec.revision() + 1;
         m_rec.touch();
+        notifyModeChanged();
         return true;
     }
     return m_rec.redoRegion();
@@ -667,6 +689,9 @@ void NoteEditor::showContextMenu(QWidget *edit, const QPoint &p)
 void NoteEditor::setTheme(const hn::theme::Theme &t)
 {
     smartCancelPending(false);
+    const QByteArray exactBytes = toMarkdownBytes();
+    m_rec.history().breakMerge();
+    EditRecorder::Quiet quiet(&m_rec);
     m_theme = t;
     if (m_findBar) {
         QFont barFont = font();
@@ -674,13 +699,18 @@ void NoteEditor::setTheme(const hn::theme::Theme &t)
         barFont.setPixelSize(t.baseSize);
         m_findBar->setFont(barFont);
         QPalette barPalette = m_findBar->palette();
-        barPalette.setColor(QPalette::Window, t.surface);
+        barPalette.setColor(QPalette::Window, hn::theme::surfaces(t).panel);
         barPalette.setColor(QPalette::WindowText, t.text);
         m_findBar->setPalette(barPalette);
         m_findBar->setAutoFillBackground(true);
+        m_findBar->setStyleSheet(QStringLiteral("QWidget#findBar, QWidget#findControls, QScrollArea#findScroll, QWidget#findViewport { background: %1; }")
+            .arg(hn::theme::surfaces(t).panel.name()));
         for (auto *button : m_findBar->findChildren<QPushButton *>())
-            if (button->accessibleName() == tr("Close find bar"))
-                button->setIcon(hn::theme::icon(QStringLiteral("close"), t.text, 16));
+            if (button->accessibleName() == tr("Close find bar")) {
+                const int iconPx = hn::theme::uiPixels(t, 16);
+                button->setIcon(hn::theme::icon(QStringLiteral("close"), t.text, iconPx));
+                button->setIconSize(QSize(iconPx, iconPx));
+            }
         m_findWideMinimumWidth = 0;
         updateFindGridLayout();
     }
@@ -702,17 +732,24 @@ void NoteEditor::setTheme(const hn::theme::Theme &t)
     m_src->document()->setDefaultFont(mono);
     m_vis->setStyleContext(f.family(), mono.family(), t.lineHeight, t.accent);
     m_vis->setRuleColor(t.border);
-    m_vis->setBackgroundColor(t.bg);
+    m_vis->setBackgroundColor(hn::theme::surfaces(t).editor);
     const QString ss = QStringLiteral(
         "QTextEdit, QPlainTextEdit { background: %1; color: %2; border: none; border-radius: 0; padding: 0; selection-background-color: %3; selection-color: %2; }")
-        .arg(t.bg.name(), t.text.name(), t.selection.name());
+        .arg(hn::theme::surfaces(t).editor.name(), t.text.name(), t.selection.name());
     m_vis->setStyleSheet(ss);
     m_src->setStyleSheet(ss);
+    for (QWidget *edit : {static_cast<QWidget *>(m_vis), static_cast<QWidget *>(m_src)}) {
+        QPalette palette = edit->palette();
+        palette.setColor(QPalette::PlaceholderText, t.muted);
+        edit->setPalette(palette);
+    }
     m_vis->setFont(f);
     m_src->setFont(mono);
     m_vis->normalizeDocument();
     restyleCompletionPopup();
     smartThemeChanged();
+    m_exactBytes = exactBytes;
+    m_exactRev = m_rec.revision();
 }
 
 } // namespace hn::editor

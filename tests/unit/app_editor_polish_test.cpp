@@ -252,6 +252,7 @@ private slots:
 
     void toolbarKeyboardTraversalAndMouseSelection() {
         ToolbarFixture f;
+        auto *style = f.button("style");
         auto *bold = f.button("bold");
         auto *italic = f.button("italic");
         QTRY_VERIFY(f.editor->visualEdit()->hasFocus());
@@ -260,6 +261,8 @@ private slots:
         QVERIFY(f.editor->visualEdit()->hasFocus());
         QVERIFY(f.editor->undo());
         QTest::keyClick(f.editor->activeEdit(), Qt::Key_F10, Qt::AltModifier);
+        QTRY_VERIFY(style->hasFocus());
+        QTest::keyClick(style, Qt::Key_Tab);
         QTRY_VERIFY(bold->hasFocus());
         QCOMPARE(bold->focusPolicy(), Qt::TabFocus);
         QTest::keyClick(bold, Qt::Key_Tab);
@@ -270,14 +273,16 @@ private slots:
         QTest::keyClick(italic, Qt::Key_Backtab);
         QTRY_VERIFY(bold->hasFocus());
         QTest::keyClick(bold, Qt::Key_Backtab);
+        QTRY_VERIFY(style->hasFocus());
+        QTest::keyClick(style, Qt::Key_Backtab);
         QTRY_VERIFY(f.button("more")->hasFocus());
         QTest::keyClick(f.button("more"), Qt::Key_Tab);
-        QTRY_VERIFY(bold->hasFocus());
-        QTest::keyClick(bold, Qt::Key_Escape);
+        QTRY_VERIFY(style->hasFocus());
+        QTest::keyClick(style, Qt::Key_Escape);
         QTRY_VERIFY(f.editor->visualEdit()->hasFocus());
         f.toolbar->focusFirstControl();
-        QTRY_VERIFY(bold->hasFocus());
-        QTest::keyClick(bold, Qt::Key_Escape);
+        QTRY_VERIFY(style->hasFocus());
+        QTest::keyClick(style, Qt::Key_Escape);
         QVERIFY(f.editor->setMode(Mode::Source));
         QTest::keyClick(f.editor->activeEdit(), Qt::Key_F10, Qt::AltModifier);
         QTRY_VERIFY(f.button("more")->hasFocus());
@@ -316,8 +321,9 @@ private slots:
         auto *more = f.button("more");
         QTRY_VERIFY(f.editor->visualEdit()->hasFocus());
         QTest::keyClick(f.editor->activeEdit(), Qt::Key_F10, Qt::AltModifier);
-        QTRY_VERIFY(f.button("bold")->hasFocus());
-        QTest::keyClick(f.button("bold"), Qt::Key_Backtab);
+        auto *first = f.button("style")->isVisible() ? f.button("style") : f.button("bold");
+        QTRY_VERIFY(first->hasFocus());
+        QTest::keyClick(first, Qt::Key_Backtab);
         QTRY_VERIFY(more->hasFocus());
         auto *menu = f.toolbar->moreMenu();
         auto *checklist = actionNamed(menu, "Checklist");
@@ -437,8 +443,6 @@ private slots:
         QCOMPARE(selected, QString("hello"));
         QCOMPARE(buttonWhileOpen.pixelColor(3, buttonWhileOpen.height() / 2), t.accent);
         bool foreground = false;
-        QPoint sample;
-        int sampleAlpha = 0;
         for (int y = 0; y < iconWhileOpen.height(); ++y) for (int x = 0; x < iconWhileOpen.width(); ++x)
             if (const QColor pixel = iconWhileOpen.pixelColor(x, y); pixel.alpha() >= 128) {
                 // More's thin strokes have no fully opaque pixels; allow unpremultiplication rounding.
@@ -446,17 +450,28 @@ private slots:
                          && qAbs(pixel.green() - t.accentText.green()) <= 1
                          && qAbs(pixel.blue() - t.accentText.blue()) <= 1,
                          qPrintable(QString("open icon %1; expected %2").arg(pixel.name(), t.accentText.name())));
-                if (pixel.alpha() > sampleAlpha) { sample = QPoint(x, y); sampleAlpha = pixel.alpha(); }
                 foreground = true;
             }
         QVERIFY(foreground);
-        // Inspect the painted glyph too, not just the QIcon assigned to the button.
-        const QRect glyph((buttonWhileOpen.width() - 16) / 2, (buttonWhileOpen.height() - 16) / 2, 16, 16);
-        const auto blend = [sampleAlpha](int fg, int bg) { return qRound((fg * sampleAlpha + bg * (255 - sampleAlpha)) / 255.0); };
-        const QColor painted = buttonWhileOpen.pixelColor(glyph.topLeft() + sample);
-        QVERIFY(qAbs(painted.red() - blend(t.accentText.red(), t.accent.red())) <= 2);
-        QVERIFY(qAbs(painted.green() - blend(t.accentText.green(), t.accent.green())) <= 2);
-        QVERIFY(qAbs(painted.blue() - blend(t.accentText.blue(), t.accent.blue())) <= 2);
+        // Labelled tool buttons place the icon beside text (on the trailing
+        // side for Text style). Verify the complete painted stroke pattern
+        // rather than assuming an icon-only button's centered position.
+        const auto blend = [](int fg, int bg, int alpha) { return qRound((fg * alpha + bg * (255 - alpha)) / 255.0); };
+        bool paintedGlyph = false;
+        for (int left = 0; left <= buttonWhileOpen.width() - iconWhileOpen.width() && !paintedGlyph; ++left) {
+            const int top = (buttonWhileOpen.height() - iconWhileOpen.height()) / 2;
+            bool matches = true;
+            for (int y = 0; y < iconWhileOpen.height() && matches; ++y) for (int x = 0; x < iconWhileOpen.width(); ++x) {
+                const int alpha = iconWhileOpen.pixelColor(x, y).alpha();
+                if (alpha < 128) continue;
+                const QColor painted = buttonWhileOpen.pixelColor(left + x, top + y);
+                if (qAbs(painted.red() - blend(t.accentText.red(), t.accent.red(), alpha)) > 2
+                    || qAbs(painted.green() - blend(t.accentText.green(), t.accent.green(), alpha)) > 2
+                    || qAbs(painted.blue() - blend(t.accentText.blue(), t.accent.blue(), alpha)) > 2) { matches = false; break; }
+            }
+            paintedGlyph = matches;
+        }
+        QVERIFY2(paintedGlyph, "The pressed icon stroke pattern must be visible beside its label");
         QVERIFY(!menu->isVisible());
         QVERIFY(!button->isDown());
         QTRY_VERIFY([&] {
@@ -503,8 +518,6 @@ private slots:
         auto *style = f.button("style");
         if (keyboard) {
             f.toolbar->focusFirstControl();
-            QTest::keyClick(f.button("bold"), Qt::Key_Tab);
-            QTest::keyClick(f.button("italic"), Qt::Key_Tab);
             QTRY_VERIFY(style->hasFocus());
         }
         auto *menu = style->menu();
@@ -558,10 +571,12 @@ private slots:
             f.editor->setTheme(t);
             f.toolbar->setTheme(t);
             QTRY_COMPARE(f.host.styleSheet(), hn::theme::styleSheetFor(t));
+            const int scaledHeight = f.toolbar->height();
+            QVERIFY(scaledHeight >= f.toolbar->fontMetrics().height() + 8);
             for (int width : {260, 116, 640}) {
                 f.host.resize(width, 400);
                 QTRY_COMPARE(f.toolbar->width(), width);
-                QCOMPARE(f.toolbar->height(), hn::editor::FormattingToolbar::kHeight);
+                QCOMPARE(f.toolbar->height(), scaledHeight);
                 QList<QRect> buttons;
                 for (auto *b : f.toolbar->findChildren<QToolButton *>()) {
                     if (!b->isVisible()) continue;
@@ -571,7 +586,12 @@ private slots:
                     for (const auto &other : buttons) QVERIFY(!rect.intersects(other));
                     buttons << rect;
                 }
-                for (const char *name : {"bold", "italic", "more"}) QVERIFY(f.button(name)->isVisible());
+                QVERIFY(f.button("more")->isVisible());
+                for (const char *name : {"bold", "italic", "style", "bullet", "numbered", "checklist", "link"}) {
+                    auto *control = f.button(name);
+                    auto *overflow = actionNamed(f.toolbar->moreMenu(), control->accessibleName());
+                    QVERIFY(control->isVisible() || (overflow && overflow->isVisible() && overflow->isEnabled()));
+                }
             }
             QCOMPARE(f.editor->toMarkdownBytes(), QByteArray("hello world\n"));
             QCOMPARE(f.editor->visualEdit()->textCursor().selectedText(), QString("hello"));
@@ -788,8 +808,8 @@ private slots:
         QPainter painter(&image);
         source->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
         painter.end();
-        QCOMPARE(image.pixelColor(0, 0), t.bg);
-        QCOMPARE(image.pixelColor(image.width() - 1, 0), t.bg);
+        QCOMPARE(image.pixelColor(0, 0), hn::theme::surfaces(t).editor);
+        QCOMPARE(image.pixelColor(image.width() - 1, 0), hn::theme::surfaces(t).editor);
     }
 };
 

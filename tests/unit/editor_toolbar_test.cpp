@@ -47,6 +47,50 @@ struct TbFx {
 class ToolbarTest : public QObject {
     Q_OBJECT
 private slots:
+    void openStyleMenuUsesPressedTextContrastAtBothScales()
+    {
+        for (bool dark : {false, true}) for (int px : {14, 32}) {
+            TbFx f;
+            auto theme = hn::theme::loadTheme("modernist", dark); theme.baseSize = px;
+            f.tb->setTheme(theme); f.host.resize(1600, 500);
+            QCoreApplication::processEvents();
+            auto *button = f.btn("style");
+            QVERIFY(button->isVisible());
+            QImage open;
+            QTimer::singleShot(30, button, [&] { open = button->grab().toImage(); button->menu()->close(); });
+            button->showMenu();
+            QVERIFY(!open.isNull());
+            int ink = 0;
+            // Inside the label region, excluding the chevron, outline, and panel background.
+            const qreal ratio = open.devicePixelRatio();
+            for (int y = qRound(4 * ratio); y < open.height() - qRound(4 * ratio); ++y)
+                for (int x = qRound(8 * ratio); x < open.width() - qRound((16 + button->iconSize().width()) * ratio); ++x) {
+                    const QColor pixel = open.pixelColor(x, y);
+                    if (qAbs(pixel.red() - theme.accentText.red()) + qAbs(pixel.green() - theme.accentText.green())
+                        + qAbs(pixel.blue() - theme.accentText.blue()) < 35) ++ink;
+                }
+            QVERIFY2(ink > 10, qPrintable(QString("Pressed label lacks theme contrast: dark=%1, size=%2").arg(dark).arg(px)));
+        }
+    }
+    void clickableControlsUsePointerAndStylePopupAlignsWithItsTrigger()
+    {
+        TbFx f;
+        for (const char *name : {"style", "bold", "italic", "bullet", "numbered", "checklist", "link", "more"})
+            QCOMPARE(f.btn(name)->cursor().shape(), Qt::PointingHandCursor);
+        auto *style = f.btn("style");
+        auto *menu = style->menu();
+        bool observed = false;
+        int popupLeft = 0;
+        QTimer::singleShot(30, menu, [&] {
+            observed = menu->isVisible();
+            popupLeft = menu->geometry().left();
+            menu->close();
+        });
+        style->showMenu();
+        QVERIFY(observed);
+        QCOMPARE(popupLeft, style->mapToGlobal(QPoint(0, style->height())).x());
+    }
+
     void buttonsPreserveSelectionAndFocus()
     {
         TbFx f;
@@ -172,6 +216,21 @@ private slots:
         QCOMPARE(f.btn("bold")->geometry().size(), baselineBold.size());
         QCOMPARE(f.tb->height(), baselineHeight);
     }
+    void formattingMenusHaveVisibleLabelsAtEverydayWidth()
+    {
+        TbFx f;
+        f.host.resize(1000, 600);
+        QCoreApplication::processEvents();
+        for (const char *name : {"style", "more"}) {
+            auto *button = f.btn(name);
+            QVERIFY(button->isVisible());
+            QVERIFY(!button->text().isEmpty());
+            QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+            QVERIFY(button->width() >= button->fontMetrics().horizontalAdvance(button->text()) + button->iconSize().width() + 16);
+        }
+        QCOMPARE(f.btn("style")->text(), QStringLiteral("Text style"));
+        QCOMPARE(f.btn("more")->text(), QStringLiteral("More formatting"));
+    }
     void narrowToolbarKeepsEveryActionReachable()
     {
         TbFx f;
@@ -234,7 +293,7 @@ private slots:
             QCOMPARE(f.v->document()->defaultFont().pixelSize(), t.baseSize);
             QCOMPARE(f.v->document()->defaultFont().weight(), QFont::Normal);
             QCOMPARE(int(f.v->document()->documentMargin()), t.padding);
-            QVERIFY(f.v->styleSheet().contains(t.bg.name()));
+            QVERIFY(f.v->styleSheet().contains(hn::theme::surfaces(t).editor.name()));
             QVERIFY(qAbs(f.v->document()->begin().blockFormat().lineHeight() - t.lineHeight * 100) < 0.5);
             QCOMPARE(QString::fromUtf8(f.ed->toMarkdownBytes()), before);   // styling never reaches the file
             f.typeText(QStringLiteral("!"));

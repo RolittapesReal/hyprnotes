@@ -18,6 +18,58 @@ using namespace hntest;
 class FindReplaceTest : public QObject {
     Q_OBJECT
 private slots:
+    void modeRoundTripRetainsSoftNewlineBytes()
+    {
+        const QList<QByteArray> originals = {
+            QByteArray("The bookshop on the corner has a repair caf\xC3\xA9 next Saturday.\nAsk about bringing the desk lamp.\n"),
+            QByteArray("\xEF\xBB\xBF" "First\r\nSecond\r\n"),
+            QByteArray("First\rSecond\r"),
+            QByteArray("First\nSecond")
+        };
+        for (const QByteArray &original : originals) {
+            Fx f(original);
+            QByteArray body = original.startsWith("\xEF\xBB\xBF") ? original.mid(3) : original;
+            QString expectedSource = QString::fromUtf8(body);
+            expectedSource.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+            expectedSource.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+            bool observerSawStableBytes = true;
+            QObject::connect(&f.ed, &NoteEditor::contentChanged, &f.ed, [&](int) {
+                observerSawStableBytes &= f.ed.toMarkdownBytes() == original;
+            });
+            QObject::connect(&f.ed, &NoteEditor::modeChanged, &f.ed, [&](Mode, const QString &) {
+                observerSawStableBytes &= f.ed.toMarkdownBytes() == original;
+            });
+            QCOMPARE(f.ed.toMarkdownBytes(), original);
+            QVERIFY(f.ed.setMode(Mode::Source));
+            QCOMPARE(f.ed.toMarkdownBytes(), original);
+            QCOMPARE(f.ed.sourceEdit()->toPlainText(), expectedSource);
+            QVERIFY(f.ed.setMode(Mode::Visual));
+            QCOMPARE(f.ed.toMarkdownBytes(), original);
+            QVERIFY(f.ed.undo());
+            QCOMPARE(f.ed.toMarkdownBytes(), original);
+            QVERIFY(f.ed.redo());
+            QCOMPARE(f.ed.toMarkdownBytes(), original);
+            auto theme = hn::theme::loadTheme(QStringLiteral("modernist"), false);
+            theme.baseSize = 18;
+            f.ed.setTheme(theme);
+            QCOMPARE(f.ed.toMarkdownBytes(), original);
+            QVERIFY(f.ed.setMode(Mode::Source));
+            QCOMPARE(f.ed.sourceEdit()->toPlainText(), expectedSource);
+            QCOMPARE(f.ed.toMarkdownBytes(), original);
+            f.ed.setTheme(theme);
+            QCOMPARE(f.ed.toMarkdownBytes(), original);
+            QVERIFY(observerSawStableBytes);
+        }
+
+        Fx edited(originals.first());
+        QVERIFY(edited.ed.setMode(Mode::Source));
+        QVERIFY(edited.ed.setMode(Mode::Visual));
+        QTextCursor cursor(edited.v->document());
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertText(QStringLiteral(" changed"));
+        QVERIFY(edited.ed.toMarkdownBytes() != originals.first());
+    }
+
     void visualLiteralWrappingAndEmptyQuery()
     {
         Fx f("Alpha alpha");
@@ -292,6 +344,99 @@ private slots:
         QCOMPARE(f.ed.visualEdit()->textCursor().selectedText(), QStringLiteral("again"));
     }
 
+    void everydayFindLeavesRoomForWriting()
+    {
+        Fx f("searchable note");
+        auto theme = hn::theme::loadTheme(QStringLiteral("modernist"), false);
+        hn::theme::applyTheme(theme);
+        f.ed.setTheme(theme);
+        f.ed.resize(640, 480);
+        f.ed.showFind(false);
+        QCoreApplication::processEvents();
+        auto *bar = f.ed.findChild<QWidget *>("findBar");
+        auto *scroll = f.ed.findChild<QScrollArea *>("findScroll");
+        QVERIFY(bar && scroll);
+        QTRY_VERIFY(bar->height() <= 150);
+        QCOMPARE(scroll->verticalScrollBar()->maximum(), 0);
+        for (const char *name : {"findQuery", "findPrevious", "findNext", "findMatchCase", "findClose"}) {
+            auto *control = bar->findChild<QWidget *>(QString::fromLatin1(name));
+            QVERIFY(control && control->isVisible());
+            const QRect bounds(control->mapTo(scroll->viewport(), QPoint()), control->size());
+            QVERIFY2(scroll->viewport()->rect().contains(bounds), name);
+        }
+    }
+
+    void findCloseIconTracksInterfaceTextSize() {
+        Fx f("searchable note");
+        auto theme = hn::theme::loadTheme(QStringLiteral("modernist"), false);
+        theme.baseSize = 32;
+        hn::theme::applyTheme(theme);
+        f.ed.setTheme(theme);
+        f.ed.showFind();
+        auto *close = f.ed.findChild<QPushButton *>("findClose");
+        QVERIFY(close);
+        const int initialIconPx = hn::theme::uiPixels(theme, 16);
+        QCOMPARE(close->iconSize(), QSize(initialIconPx, initialIconPx));
+        for (int px : {14, 32, 14}) {
+            theme.baseSize = px;
+            hn::theme::applyTheme(theme);
+            f.ed.setTheme(theme);
+            const int iconPx = hn::theme::uiPixels(theme, 16);
+            QCOMPARE(close->iconSize(), QSize(iconPx, iconPx));
+            QVERIFY(close->icon().availableSizes().contains(QSize(iconPx, iconPx)));
+        }
+    }
+
+    void findLayoutTracksFontAndWindowSizeChanges()
+    {
+        Fx f("searchable note");
+        auto theme = hn::theme::loadTheme(QStringLiteral("modernist"), false);
+        theme.baseSize = 18;
+        hn::theme::applyTheme(theme);
+        f.ed.setTheme(theme);
+        f.ed.resize(960, 520);
+        f.ed.showFind(true);
+        auto *bar = f.ed.findChild<QWidget *>("findBar");
+        auto *scroll = f.ed.findChild<QScrollArea *>("findScroll");
+        auto *controls = f.ed.findChild<QWidget *>("findControls");
+        auto *query = f.ed.findChild<QLineEdit *>("findQuery");
+        QVERIFY(bar && scroll && controls && query);
+        query->setText(QStringLiteral("preserve this query"));
+
+        const auto assertControlsFit = [&] {
+            QCoreApplication::processEvents();
+            QVERIFY(bar->height() < f.ed.height());
+            QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+            for (auto *control : controls->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (!control->isVisible()) continue;
+                QVERIFY2(controls->rect().contains(control->geometry()),
+                         qPrintable(QStringLiteral("%1 escaped Find controls at %2 px in %3x%4")
+                             .arg(control->objectName()).arg(f.ed.font().pixelSize())
+                             .arg(f.ed.width()).arg(f.ed.height())));
+            }
+            if (scroll->verticalScrollBar()->maximum() == 0) {
+                for (auto *control : controls->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+                    if (!control->isVisible()) continue;
+                    QVERIFY(scroll->viewport()->rect().contains(
+                        QRect(control->mapTo(scroll->viewport(), QPoint()), control->size())));
+                }
+            }
+        };
+
+        assertControlsFit();
+        for (const auto &[fontSize, size] : {std::pair{32, QSize(640, 480)},
+                                             std::pair{32, QSize(1280, 760)},
+                                             std::pair{18, QSize(1280, 760)},
+                                             std::pair{18, QSize(960, 520)}}) {
+            theme.baseSize = fontSize;
+            hn::theme::applyTheme(theme);
+            f.ed.setTheme(theme);
+            f.ed.resize(size);
+            QTRY_COMPARE(f.ed.size(), size);
+            assertControlsFit();
+            QCOMPARE(query->text(), QStringLiteral("preserve this query"));
+        }
+    }
     void narrowAndLargeThemeKeepControlsInsideBar_data()
     {
         QTest::addColumn<int>("width");
@@ -389,6 +534,132 @@ private slots:
         const int revision = f.ed.revision();
         QTest::keyClick(target, Qt::Key_Escape);
         QVERIFY(!f.ed.findChild<QWidget *>("findBar")->isVisible());
+        QCOMPARE(QApplication::focusWidget(), f.ed.activeEdit());
+        QCOMPARE(f.ed.toMarkdownBytes(), before);
+        QCOMPARE(f.ed.revision(), revision);
+    }
+
+    void tabOrderFollowsFindLayout_data()
+    {
+        QTest::addColumn<int>("width");
+        QTest::addColumn<int>("height");
+        QTest::addColumn<int>("fontSize");
+        QTest::addColumn<int>("expectedTier");
+        QTest::addColumn<bool>("sourceMode");
+        QTest::newRow("wide-visual") << 1280 << 760 << 14 << 2 << false;
+        QTest::newRow("wide-source") << 1280 << 760 << 14 << 2 << true;
+        QTest::newRow("paired-visual") << 500 << 480 << 14 << 1 << false;
+        QTest::newRow("paired-source") << 500 << 480 << 14 << 1 << true;
+        QTest::newRow("single-visual") << 260 << 180 << 32 << 0 << false;
+        QTest::newRow("single-source") << 260 << 180 << 32 << 0 << true;
+    }
+
+    void tabOrderFollowsFindLayout()
+    {
+        QFETCH(int, width);
+        QFETCH(int, height);
+        QFETCH(int, fontSize);
+        QFETCH(int, expectedTier);
+        QFETCH(bool, sourceMode);
+        Fx f("find and replace without changing bytes");
+        if (sourceMode) QVERIFY(f.ed.setMode(Mode::Source));
+        auto theme = hn::theme::loadTheme(QStringLiteral("modernist"), false);
+        theme.baseSize = fontSize;
+        hn::theme::applyTheme(theme);
+        f.ed.setTheme(theme);
+        f.ed.resize(width, height);
+        f.ed.showFind(true);
+        QCoreApplication::processEvents();
+        auto *bar = f.ed.findChild<QWidget *>("findBar");
+        auto *query = f.ed.findChild<QLineEdit *>("findQuery");
+        auto *scroll = f.ed.findChild<QScrollArea *>("findScroll");
+        QVERIFY(bar && query && scroll);
+        const int tier = f.ed.findChild<QWidget *>("findControls")->property("hnFindTier").toInt();
+        QCOMPARE(tier, expectedTier);
+        const auto orderForTier = [](int layoutTier) {
+            return layoutTier == 2
+                ? QStringList{"findQuery", "findPrevious", "findNext", "findMatchCase", "findClose",
+                              "findReplacement", "findReplace", "findReplaceAll"}
+                : layoutTier == 1
+                    ? QStringList{"findQuery", "findClose", "findPrevious", "findNext", "findMatchCase",
+                                  "findReplacement", "findReplace", "findReplaceAll"}
+                    : QStringList{"findQuery", "findMatchCase", "findReplacement", "findPrevious",
+                                  "findNext", "findReplace", "findReplaceAll", "findClose"};
+        };
+        const QStringList expected = orderForTier(tier);
+        const QByteArray before = f.ed.toMarkdownBytes();
+        const int revision = f.ed.revision();
+        query->setFocus();
+        QCoreApplication::processEvents();
+        QCOMPARE(QApplication::focusWidget(), query);
+        for (int i = 1; i < expected.size(); ++i) {
+            const QString &name = expected.at(i);
+            auto *control = bar->findChild<QWidget *>(name);
+            QVERIFY2(control && control->isVisible(), qPrintable(name));
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+            QTRY_COMPARE(QApplication::focusWidget(), control);
+            QTRY_VERIFY(scroll->viewport()->rect().intersects(
+                QRect(control->mapTo(scroll->viewport(), QPoint()), control->size())));
+            if (control->height() <= scroll->viewport()->height())
+                QVERIFY(scroll->viewport()->rect().contains(
+                    QRect(control->mapTo(scroll->viewport(), QPoint()), control->size())));
+        }
+        for (int i = expected.size() - 2; i >= 0; --i) {
+            auto *control = bar->findChild<QWidget *>(expected.at(i));
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Backtab);
+            QTRY_COMPARE(QApplication::focusWidget(), control);
+        }
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(QApplication::focusWidget(), f.ed.activeEdit());
+        QCOMPARE(f.ed.toMarkdownBytes(), before);
+        QCOMPARE(f.ed.revision(), revision);
+
+        const bool grow = tier == 0;
+        theme.baseSize = grow ? 14 : 32;
+        hn::theme::applyTheme(theme);
+        f.ed.setTheme(theme);
+        f.ed.resize(grow ? QSize(1280, 760) : QSize(260, 180));
+        f.ed.showFind(true);
+        QCoreApplication::processEvents();
+        const int resizedTier = f.ed.findChild<QWidget *>("findControls")->property("hnFindTier").toInt();
+        QVERIFY(resizedTier != tier);
+        const QStringList resizedOrder = orderForTier(resizedTier);
+        query->setFocus();
+        QTest::keyClick(query, Qt::Key_Tab);
+        QTRY_COMPARE(QApplication::focusWidget(), bar->findChild<QWidget *>(resizedOrder.at(1)));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Backtab);
+        QTRY_COMPARE(QApplication::focusWidget(), query);
+        QTest::keyClick(query, Qt::Key_Escape);
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(QApplication::focusWidget(), f.ed.activeEdit());
+        QCOMPARE(f.ed.toMarkdownBytes(), before);
+        QCOMPARE(f.ed.revision(), revision);
+    }
+
+    void findOnlySkipsHiddenReplacementControls()
+    {
+        Fx f("search without replacement");
+        f.ed.showFind(false);
+        auto *bar = f.ed.findChild<QWidget *>("findBar");
+        auto *query = f.ed.findChild<QLineEdit *>("findQuery");
+        QVERIFY(bar && query);
+        query->setFocus();
+        const QByteArray before = f.ed.toMarkdownBytes();
+        const int revision = f.ed.revision();
+        QStringList visited{"findQuery"};
+        for (int i = 0; i < 4; ++i) {
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+            QWidget *focus = QApplication::focusWidget();
+            QVERIFY(focus);
+            QVERIFY(focus != bar->findChild<QLineEdit *>("findReplacement"));
+            QVERIFY(focus != bar->findChild<QPushButton *>("findReplace"));
+            QVERIFY(focus != bar->findChild<QPushButton *>("findReplaceAll"));
+            visited.append(focus->objectName());
+        }
+        QCOMPARE(visited, QStringList({"findQuery", "findPrevious", "findNext", "findMatchCase", "findClose"}));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+        QVERIFY(!bar->isVisible());
         QCOMPARE(QApplication::focusWidget(), f.ed.activeEdit());
         QCOMPARE(f.ed.toMarkdownBytes(), before);
         QCOMPARE(f.ed.revision(), revision);

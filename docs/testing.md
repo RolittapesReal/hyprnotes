@@ -1,6 +1,24 @@
 # Testing and validation
 
-## 0.7 beta coverage
+## 0.8 UI/functionality acceptance
+
+The agreed interface-overhaul scope completed acceptance on December 8, 2026. The decision combines earlier UI/stress checks with focused icon-scaling and Settings follow-ups; these were separate candidate runs, not one combined fresh suite.
+
+| Area | Established coverage | Limits |
+| --- | --- | --- |
+| Shared interface | Organizer, sticky editor, Settings, menus, toolbar, colour picker and representative reference comparisons. | Approved visual direction, not pixel identity across every state. |
+| Responsive controls | Practical native split/tiled layouts, large text, focus/caret visibility and adaptive navigation; simulated ultrawide layouts. | Physical ultrawide hardware was unavailable. |
+| Editing and recovery | Exact mode-switch bytes, Undo/Redo, integrated editing/layout/handoff cycles, save Retry and conflict-copy preservation. | Each scenario retains its original controlled-fixture scope. |
+| Pointer, keyboard and motion | Enabled/inert/editor cursor roles, popup selection and focus return, folder/tag hover, interruption checks and a bounded normal/reduced-motion comparison. | No frame-identical timing, frame-rate or exhaustive transition claim; AT-SPI/screen-reader coverage remains unverified. |
+| Settings transactions | Cross-page drafts, repeated Apply, Discard, Reset, close choices, failed-save retention, external changes, assistant grant handling and plugin preference persistence. | Native Reset used an empty-learning profile; nonempty-learning preservation and library-change refusal also have automated coverage. |
+
+The icon follow-up passed three affected suites and was confirmed working in native use. The final Settings correction passed six full Qt suites and two selected Settings accessibility cases with Qt 6.12.1/offscreen: all eight CTest entries passed. The app-backed MCP product regression passed with no skips. These socket-dependent runs used private profiles and local UNIX-socket permission.
+
+Focused Wayland checks passed draft navigation, Discard, Apply/persistence, Reset and pending-dismissal choices. The corrected candidate then passed no-change disabled actions, ordinary Close/reopen, Apply from dismissal, window-close → Discard → reopen, 32 px Settings at 840×720 and 960×650, and staged/discarded/applied/revoked synthetic assistant consent. All seven note fixtures retained exact bytes. The optional native folder-transfer variant was not run; related automated regressions remain separate evidence.
+
+The accepted UI candidates preceded the final 0.8.0 version stamp. Release-package checks use the commands below and do not imply a real system install, upgrade or removal transaction. Publication and support for additional environments are separate from UI acceptance. The [Settings guide](settings.md) describes the user-facing behavior.
+
+## 0.7 editing and smart-formatting coverage
 
 The 0.7 source includes note-local Find/Replace, improved sticky-to-Organizer search, and opt-in smart formatting. Scoped automated and native Wayland checks have passed. This is not a claim that every desktop, package upgrade or accessibility tool has been qualified.
 
@@ -118,4 +136,16 @@ Full default stages include `repo_disk`, `app_soak` (20 minutes), and `chaos` (1
 
 ## Live Wayland / Hyprland checks
 
-Follow [tests/live/README.md](../tests/live/README.md). It uses nested compositor, isolated app state, and scoped cleanup. Live tests require an existing Wayland/Hyprland session and can be invalidated by host display loss. They are opt-in and are not covered by offscreen CTest.
+Follow [tests/live/README.md](https://github.com/RolittapesReal/hyprnotes/blob/main/tests/live/README.md). It uses nested compositor, isolated app state, and scoped cleanup. Live tests require an existing Wayland/Hyprland session and can be invalidated by host display loss. They are opt-in and are not covered by offscreen CTest.
+
+## Release package checks
+
+Build unprivileged with staged companion dependencies, then check the exact archive printed by that run:
+
+```sh
+python3 packaging/tests/check_source.py
+CMAKE_BUILD_PARALLEL_LEVEL=1 MAKEFLAGS=-j1 packaging/build-package.sh
+python3 packaging/tests/check_package.py packaging/out/run.YOUR_BUILD/pkg/hyprnotes-0.8.0-1-x86_64.pkg.tar.zst
+```
+
+The package script does not install anything and invokes makepkg with `--nocheck`; the build is not a test-suite pass. The source/package checks cover tool and version agreement, required docs and licences, installed-guide links, metadata, permissions, assets, ELF linkage and private-path/artifact leaks. App/companion smoke tests must run the extracted payload with isolated HOME/XDG/Hyprnotes state; running the installed launcher would test a different payload. Retain the exact archive checksum with the release results.

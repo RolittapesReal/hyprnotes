@@ -2,6 +2,7 @@
 // Model + delegate based note list and left rail: no per-row widgets (spec 4.3, 8).
 #include "hn/core/library_index.h"
 #include <QAbstractListModel>
+#include <QColor>
 #include <QStyledItemDelegate>
 #include <functional>
 
@@ -10,7 +11,7 @@ namespace hn::app {
 class NoteListModel : public QAbstractListModel {
     Q_OBJECT
 public:
-    enum Role { RelRole = Qt::UserRole + 1, TitleRole, SnippetRole, FolderRole, TagsRole, MtimeRole, DirtyRole, ColorRole, OpenRole };
+    enum Role { RelRole = Qt::UserRole + 1, TitleRole, SnippetRole, FolderRole, TagsRole, MtimeRole, DirtyRole, ColorRole, OpenRole, ColorValueRole };
     static constexpr int kPage = 100;       // rows requested per page
     static constexpr int kMaxRows = 500;    // rows ever held (LibraryIndex caches the same bound)
 
@@ -27,7 +28,8 @@ public:
     bool truncated() const { return m_hasMore && m_rows.size() >= kMaxRows; }
     bool hasMore() const { return m_hasMore; }
 
-    std::function<int(const QString &)> colorOf;   // note colour index
+    std::function<int(const QString &)> colorOf;   // stable legacy note colour index
+    std::function<QColor(const QString &)> colorValueOf; // resolved note colour, including saved custom RGB
     std::function<bool(const QString &)> isOpen;   // open in some window
 
 signals:

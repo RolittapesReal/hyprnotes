@@ -274,14 +274,24 @@ void NoteEditor::smartThemeChanged()
     s.bar->setFont(f);
     QPalette pal = s.bar->palette();
     if (m_theme.surface.isValid()) {
-        pal.setColor(QPalette::Window, m_theme.surface);
-        pal.setColor(QPalette::Button, m_theme.surface);
+        pal.setColor(QPalette::Window, hn::theme::surfaces(m_theme).control);
+        pal.setColor(QPalette::Button, hn::theme::surfaces(m_theme).control);
     }
     if (m_theme.text.isValid()) {
         pal.setColor(QPalette::WindowText, m_theme.text);
         pal.setColor(QPalette::ButtonText, m_theme.text);
     }
     s.bar->setPalette(pal);
+    const auto surfaces = hn::theme::surfaces(m_theme);
+    s.bar->setStyleSheet(QStringLiteral(
+        "QWidget#smartFormattingFeedback { background: %1; border: 1px solid %2; border-radius: %3px; }"
+        "QWidget#smartFormattingFeedback QLabel { background: transparent; color: %4; }"
+        "QWidget#smartFormattingFeedback QPushButton { background: transparent; border: 1px solid transparent; padding: 3px 8px; }"
+        "QWidget#smartFormattingFeedback QPushButton:hover { background: %5; }"
+        "QWidget#smartFormattingFeedback QPushButton:pressed { background: %6; }"
+        "QWidget#smartFormattingFeedback QPushButton:focus { border-color: %7; }")
+        .arg(surfaces.control.name(), surfaces.quietBoundary.name()).arg(m_theme.radius)
+        .arg(m_theme.muted.name(), surfaces.hover.name(), surfaces.pressed.name(), m_theme.accent.name()));
     smartRelayoutFeedback();
 }
 
@@ -594,7 +604,7 @@ void NoteEditor::smartTyped()
         bar->setToolTip(tr("Applied %1. Press F6 to review; Escape returns to the note.").arg(styleName(style)));
         bar->setAutoFillBackground(true);
         QPalette pal = bar->palette();
-        pal.setColor(QPalette::Window, m_theme.surface.isValid() ? m_theme.surface : palette().color(QPalette::Window));
+        pal.setColor(QPalette::Window, m_theme.surface.isValid() ? hn::theme::surfaces(m_theme).control : palette().color(QPalette::Window));
         pal.setColor(QPalette::WindowText, m_theme.text.isValid() ? m_theme.text : palette().color(QPalette::WindowText));
         bar->setPalette(pal);
         auto *rows = new QHBoxLayout(bar);

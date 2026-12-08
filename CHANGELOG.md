@@ -1,6 +1,20 @@
 # Release notes
 
-## In development — 0.7.0
+## 0.8.0 — release candidate
+
+- Rework the Organizer, sticky editor, Settings, toolbars, menus and dialogs around shared light/dark surfaces, DM Sans typography, quieter note rows and consistent focus states.
+- Adapt navigation and editor controls to split windows and larger text. Scale action icons and their reserved space, including controls created after the text size changes.
+- Keep Settings preferences pending across pages. Apply saves them, Discard reloads applied values, and Reset to defaults stages a reset while preserving the notes folder, note files and learned formatting data. Closing with pending edits offers Apply, Discard or Keep editing.
+- Apply the same preference flow to assistant grants, shortcuts and plugin settings. Report failed persistence without silently dropping the draft or reviving revoked access. Keep installation/import commands and Reset learned preferences as separate explicit actions.
+- Add custom note colours with a colour field, hue slider, hex input and preview. Keep up to 24 recent swatches, reuse duplicates and retain each note's chosen colour across restarts without editing its Markdown.
+- Align menu insets, popup placement, toolbar grouping and theme selection. Enabled actions share pointing cursors and short hover feedback; Reduce motion applies state changes without transitions.
+- Return a closed sticky to an already-visible Organizer with its draft, cursor and Undo history. Preserve the hidden-Organizer and failed-save close behavior.
+- Preserve existing Markdown through view-only Visual/Source switches. Keep focused Find/Replace and recovery controls reachable after layout changes.
+- Fix Settings failing to reopen after window-close followed by Discard. No-change Apply and Discard stay disabled; ordinary Close and Apply from the dismissal prompt have native coverage.
+
+The agreed UI/functionality acceptance scope is complete. Package qualification and signed publication are separate; [testing notes](docs/testing.md) describe the coverage and limits. The seven MCP tools and plugin API versions 1/2 are unchanged. Hyprnotes remains MIT licensed; bundled DM Sans uses SIL OFL 1.1.
+
+## 0.7.0 — source milestone
 
 - Find and replace literal text within the current note, in Visual or Source mode. Preserve formatting and link targets in Visual mode, and keep Replace all in one undo step.
 - Keep library search available as a separate command while Find follows the focused editor.
@@ -12,7 +26,7 @@
 - Add F6 keyboard access to formatting feedback. Escape returns to typing, and list Tab keeps its indentation behavior.
 - Prevent a crash when accepting, undoing or dismissing formatting feedback with the keyboard, or disabling it while a feedback button has focus.
 
-Scoped native and automated checks have passed for the workflows described in [testing.md](docs/testing.md), including feedback actions after a teardown crash fix. The local 0.7.0-1 archive, private app/companion smoke and disposable-profile process compatibility checks passed. System package transactions and full beta acceptance remain open. Version 0.7.0 has not been published.
+Scoped native and automated checks have passed for the workflows described in [testing.md](docs/testing.md), including feedback actions after a teardown crash fix. The local 0.7.0-1 archive, private app/companion smoke and disposable-profile process compatibility checks passed. These checks do not establish system package transactions or broad beta acceptance. No signed 0.7 package release is recorded here.
 
 ## 0.6.0 — 2026-11-12
 

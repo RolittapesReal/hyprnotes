@@ -7,6 +7,21 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QSignalSpy>
+#include <QMenu>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QPointer>
+#include <QVector>
+#include <QComboBox>
+#include <QDir>
+#include <QWindow>
+#include <QListView>
+#include <QMouseEvent>
+#include <QEnterEvent>
+#include <QPainter>
+#include <QStyleOptionViewItem>
+#include "note_list.h"
 
 namespace ui = hn::app::ui;
 struct PaintCounter : QObject {
@@ -21,6 +36,239 @@ class AppMotionPolishTest : public QObject {
     Q_OBJECT
 private slots:
     void cleanup() { ui::setReducedMotion(false); }
+    void hoverFeedbackPreservesInputAndRespectsReducedMotion() {
+        ui::setTheme(hn::theme::loadTheme("modernist", false));
+        QWidget host;
+        QPushButton button("Choose", &host);
+        host.resize(300, 150); button.setGeometry(20, 20, 120, 36);
+        host.show(); QCoreApplication::processEvents();
+        QCOMPARE(button.cursor().shape(), Qt::PointingHandCursor);
+        QSignalSpy clicked(&button, &QPushButton::clicked);
+        QEnterEvent enter(QPointF(10, 10), QPointF(10, 10), QPointF(30, 30));
+        QCoreApplication::sendEvent(&button, &enter);
+        QCoreApplication::processEvents();
+        auto *fade = button.findChild<ui::FadeOverlay *>("hnHoverReveal");
+        QVERIFY(fade && fade->running());
+        QVERIFY(fade->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QCOMPARE(fade->focusPolicy(), Qt::NoFocus);
+        QTest::mouseClick(&button, Qt::LeftButton);
+        QCOMPARE(clicked.size(), 1);
+        QVERIFY(!fade->running());
+        QCoreApplication::sendEvent(&button, &enter);
+        // Cancel a not-yet-started transition too.
+        ui::setReducedMotion(true);
+        QCoreApplication::processEvents();
+        QVERIFY(!fade->running());
+        button.setEnabled(false);
+        QCOMPARE(button.cursor().shape(), Qt::ArrowCursor);
+        button.setEnabled(true);
+        QCOMPARE(button.cursor().shape(), Qt::PointingHandCursor);
+        QLineEdit input(&host); input.ensurePolished();
+        QCOMPARE(input.cursor().shape(), Qt::IBeamCursor);
+    }
+    void noteHoverAddsAQuietWashWithoutSelectingTheRow() {
+        for (bool dark : {false, true}) {
+            const auto theme = hn::theme::loadTheme("modernist", dark);
+            ui::setTheme(theme);
+            hn::core::IndexRow row; row.title = "A slower Sunday"; row.relPath = "Sunday.md";
+            hn::app::NoteListModel model; model.setRows({row}, false);
+            hn::app::NoteDelegate delegate;
+            QImage normal(300, 90, QImage::Format_ARGB32), hover(normal.size(), normal.format());
+            QStyleOptionViewItem option; option.rect = normal.rect(); option.state = QStyle::State_Enabled;
+            { QPainter painter(&normal); delegate.paint(&painter, option, model.index(0)); }
+            option.state |= QStyle::State_MouseOver;
+            { QPainter painter(&hover); delegate.paint(&painter, option, model.index(0)); }
+            QCOMPARE(normal.pixelColor(8, 45), hn::theme::surfaces(theme).list);
+            QCOMPARE(hover.pixelColor(8, 45), hn::theme::surfaces(theme).hover);
+            QVERIFY(hover.pixelColor(8, 45) != hn::theme::surfaces(theme).selected);
+        }
+    }
+    void rowPointersExcludeHeadersAndBlankSpace() {
+        ui::setTheme(hn::theme::loadTheme("modernist", false));
+        ui::setReducedMotion(true);
+        hn::app::RailModel model;
+        model.setItems({{hn::app::RailItem::Header, "Folders", {}, -1, 0},
+                        {hn::app::RailItem::Folder, "Personal", "Personal", 2, 0},
+                        {hn::app::RailItem::Tag, "home", "home", 1, 0}});
+        QListView view;
+        view.setModel(&model); view.setItemDelegate(new hn::app::RailDelegate(&view));
+        view.setMouseTracking(true); view.resize(300, 300); view.show();
+        QCoreApplication::processEvents();
+        for (int row = 0; row < 3; ++row) {
+            QTest::mouseMove(view.viewport(), view.visualRect(model.index(row)).center());
+            QCOMPARE(view.viewport()->cursor().shape(), row ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        }
+        QTest::mouseMove(view.viewport(), QPoint(20, 270));
+        QCOMPARE(view.viewport()->cursor().shape(), Qt::ArrowCursor);
+    }
+    void popupRevealKeepsActionsLiveAndCancelsOnDismissal() {
+        const auto t = hn::theme::loadTheme("modernist", false);
+        ui::setTheme(t);
+        QMenu menu;
+        menu.setStyleSheet(hn::theme::styleSheetFor(t));
+        auto *action = menu.addAction("Choose");
+        QSignalSpy chosen(action, &QAction::triggered);
+        menu.popup(QPoint(20, 20));
+        QCoreApplication::processEvents();
+        auto *fade = menu.findChild<ui::FadeOverlay *>("hnMenuReveal");
+        QVERIFY(fade && fade->running());
+        QVERIFY(fade->testAttribute(Qt::WA_TransparentForMouseEvents));
+        const QImage opening = menu.grab().toImage();
+        qInfo() << "QMenu active reveal top-left alpha:" << opening.pixelColor(0, 0).alpha();
+        QVERIFY(opening.pixelColor(1, 1).alpha() < 200);
+        if (const auto dir = qEnvironmentVariable("HN_SCREENSHOT_DIR"); !dir.isEmpty()) {
+            QDir().mkpath(dir);
+            opening.save(dir + "/menu-active-light.png");
+        }
+        QCOMPARE(opening.pixelColor(0, 0).alpha(), 0);
+        QVERIFY(menu.testAttribute(Qt::WA_TranslucentBackground));
+        QTRY_VERIFY_WITH_TIMEOUT(!fade->running(), 600);
+        const QImage settled = menu.grab().toImage();
+        QVERIFY(settled.pixelColor(1, 1).alpha() < 200);
+        if (const auto dir = qEnvironmentVariable("HN_SCREENSHOT_DIR"); !dir.isEmpty())
+            settled.save(dir + "/menu-settled-light.png");
+        QCOMPARE(settled.pixelColor(0, 0).alpha(), 0);
+        menu.setActiveAction(action);
+        QTest::keyClick(&menu, Qt::Key_Return);
+        QCOMPARE(chosen.size(), 1);
+        QVERIFY(!menu.isVisible());
+        QVERIFY(!fade->running());
+        ui::setReducedMotion(true);
+        menu.popup(QPoint(20, 20));
+        QCoreApplication::processEvents();
+        QVERIFY(!fade->running());
+        QTest::keyClick(&menu, Qt::Key_Escape);
+        QVERIFY(!menu.isVisible());
+        QCOMPARE(chosen.size(), 1);
+    }
+    void menuAndSwatchPopupCornersAreTransparentAndKeyboardOperable() {
+        ui::setReducedMotion(true);
+        QVector<int> menuCornerAlpha, swatchCornerAlpha;
+        QVector<int> menuInnerCornerAlpha, swatchInnerCornerAlpha;
+        QVector<bool> menuTranslucent, swatchTranslucent;
+        QVector<int> comboCornerAlpha, comboInnerCornerAlpha;
+        QVector<bool> comboTranslucent;
+        const QString screenshotDir = qEnvironmentVariable("HN_SCREENSHOT_DIR");
+        if (!screenshotDir.isEmpty()) QDir().mkpath(screenshotDir);
+        for (const bool dark : {false, true}) {
+            const QString variant = dark ? "dark" : "light";
+            const auto t = hn::theme::loadTheme("modernist", dark);
+            ui::setTheme(t);
+            QMenu menu;
+            menu.setStyleSheet(hn::theme::styleSheetFor(t));
+            auto *action = menu.addAction("Choose");
+            QSignalSpy chosen(action, &QAction::triggered);
+            menu.popup(QPoint(20, 20));
+            QTRY_VERIFY(menu.isVisible());
+            const QImage menuPopup = menu.grab().toImage();
+            menuCornerAlpha.push_back(menuPopup.pixelColor(0, 0).alpha());
+            menuInnerCornerAlpha.push_back(menuPopup.pixelColor(1, 1).alpha());
+            menuTranslucent.push_back(menu.testAttribute(Qt::WA_TranslucentBackground));
+            qInfo() << "QMenu settled corner alpha (0,0)/(1,1), dark=" << dark << ":"
+                    << menuCornerAlpha.last() << menuInnerCornerAlpha.last();
+            if (!screenshotDir.isEmpty()) menuPopup.save(screenshotDir + "/menu-" + variant + ".png");
+            menu.setActiveAction(action);
+            QTest::keyClick(&menu, Qt::Key_Return);
+            QCOMPARE(chosen.size(), 1);
+
+            auto *popover = new ui::SwatchPopover(0);
+            QPointer<ui::SwatchPopover> popoverGuard(popover);
+            QSignalSpy picked(popover, &ui::SwatchPopover::picked);
+            popover->popup(QPoint(40, 40));
+            QTRY_VERIFY(popover->isVisible());
+            const QImage swatchPopup = popover->grab().toImage();
+            swatchCornerAlpha.push_back(swatchPopup.pixelColor(0, 0).alpha());
+            swatchInnerCornerAlpha.push_back(swatchPopup.pixelColor(1, 1).alpha());
+            swatchTranslucent.push_back(popover->testAttribute(Qt::WA_TranslucentBackground));
+            qInfo() << "Swatch settled corner alpha (0,0)/(1,1), dark=" << dark << ":"
+                    << swatchCornerAlpha.last() << swatchInnerCornerAlpha.last();
+            if (!screenshotDir.isEmpty()) swatchPopup.save(screenshotDir + "/swatch-" + variant + ".png");
+            QTest::keyClick(popover, Qt::Key_Right);
+            QTest::keyClick(popover, Qt::Key_Space);
+            QCOMPARE(picked.size(), 1);
+            QCOMPARE(picked.takeFirst().at(0).toInt(), 1);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QVERIFY(popoverGuard.isNull());
+
+            QWidget host;
+            host.resize(240, 120);
+            host.setStyleSheet(hn::theme::styleSheetFor(t));
+            auto *combo = new QComboBox(&host);
+            combo->addItems({"First", "Second", "Third"});
+            auto *layout = new QVBoxLayout(&host);
+            layout->addWidget(combo);
+            host.show();
+            combo->setFocus();
+            QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(combo));
+            combo->showPopup();
+            QTRY_VERIFY(combo->view()->isVisible());
+            QWidget *comboPopup = combo->view()->window();
+            const QImage comboPopupImage = comboPopup->grab().toImage();
+            comboCornerAlpha.push_back(comboPopupImage.pixelColor(0, 0).alpha());
+            comboInnerCornerAlpha.push_back(comboPopupImage.pixelColor(1, 1).alpha());
+            comboTranslucent.push_back(comboPopup->testAttribute(Qt::WA_TranslucentBackground));
+            QWidget *viewport = combo->view()->viewport();
+            QVERIFY(!viewport->mask().isEmpty());
+            QCOMPARE(viewport->mask().boundingRect(), viewport->rect());
+            qInfo() << "QComboBox popup container corner alpha (0,0)/(1,1), dark=" << dark << ":"
+                    << comboCornerAlpha.last() << comboInnerCornerAlpha.last()
+                    << "container=" << comboPopup->metaObject()->className()
+                    << "parent=" << (comboPopup->parentWidget() ? comboPopup->parentWidget()->metaObject()->className() : "<none>")
+                    << "translucent=" << comboTranslucent.last();
+            if (!screenshotDir.isEmpty()) comboPopupImage.save(screenshotDir + "/combo-" + variant + ".png");
+
+            const int initialWidth = viewport->width();
+            combo->hidePopup();
+            host.resize(360, 120);
+            QCoreApplication::processEvents();
+            combo->showPopup();
+            QTRY_VERIFY(combo->view()->isVisible());
+            const int grownWidth = viewport->width();
+            QVERIFY(grownWidth >= initialWidth);
+            QCOMPARE(viewport->mask().boundingRect(), viewport->rect());
+            combo->hidePopup();
+            host.resize(180, 120);
+            QCoreApplication::processEvents();
+            combo->showPopup();
+            QTRY_VERIFY(combo->view()->isVisible());
+            const int shrunkWidth = viewport->width();
+            QVERIFY(shrunkWidth <= grownWidth);
+            QCOMPARE(viewport->mask().boundingRect(), viewport->rect());
+
+            QSignalSpy selectionChanged(combo, &QComboBox::currentIndexChanged);
+            QTest::keyClick(combo->view(), Qt::Key_Down);
+            QTest::keyClick(combo->view(), Qt::Key_Down);
+            QTest::keyClick(combo->view(), Qt::Key_Return);
+            QCOMPARE(combo->currentIndex(), 2);
+            QCOMPARE(selectionChanged.size(), 1);
+            QTRY_VERIFY(!combo->view()->isVisible());
+            combo->setCurrentIndex(0);
+            selectionChanged.clear();
+            // The offscreen QPA cannot grab the popup's keyboard, so re-activate the host
+            // as setup for this independent Escape-selection scenario. Focus restoration
+            // after popup dismissal remains an explicit native acceptance check.
+            host.activateWindow();
+            combo->setFocus();
+            QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(combo));
+            combo->showPopup();
+            QTRY_VERIFY(combo->view()->isVisible());
+            QTest::keyClick(combo->view(), Qt::Key_Escape);
+            QCOMPARE(combo->currentIndex(), 0);
+            QCOMPARE(selectionChanged.size(), 0);
+            QTRY_VERIFY_WITH_TIMEOUT(!combo->view()->isVisible(), 1000);
+        }
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(menuTranslucent.at(i));
+            QCOMPARE(menuCornerAlpha.at(i), 0);
+            QVERIFY(menuInnerCornerAlpha.at(i) < 200);
+            QVERIFY(swatchTranslucent.at(i));
+            QCOMPARE(swatchCornerAlpha.at(i), 0);
+            QVERIFY(swatchInnerCornerAlpha.at(i) < 200);
+            QVERIFY(comboTranslucent.at(i));
+            QCOMPARE(comboCornerAlpha.at(i), 0);
+            QVERIFY(comboInnerCornerAlpha.at(i) < 200);
+        }
+    }
     void snapshotDissolvesAndResizeCancels() {
         QWidget target; target.resize(200, 100);
         target.setAutoFillBackground(true);
@@ -149,6 +397,63 @@ private slots:
         QVERIFY(!fade.running());
         target.show();
         QVERIFY(!fade.isVisible());
+    }
+    void interruptedFadesKeepControlsUsableAcrossPolicyAndTargetLifecycle() {
+        auto *target = new QWidget;
+        target->resize(320, 120);
+        auto *layout = new QVBoxLayout(target);
+        auto *edit = new QLineEdit(target);
+        auto *button = new QPushButton("Apply", target);
+        layout->addWidget(edit);
+        layout->addWidget(button);
+        int activations = 0;
+        connect(button, &QPushButton::clicked, this, [&] { ++activations; });
+        target->show();
+        edit->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(edit));
+
+        auto *fade = new ui::FadeOverlay(target);
+        ui::setReducedMotion(false);
+        for (int i = 0; i < 12; ++i) {
+            fade->play(); // interrupt the in-flight animation and restart from a clean state
+            QVERIFY(fade->running());
+            QVERIFY(fade->isVisible());
+        }
+        QVERIFY(fade->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QCOMPARE(QApplication::widgetAt(button->mapToGlobal(button->rect().center())),
+                 static_cast<QWidget *>(button));
+        QTest::keyClicks(edit, "typed-through-fade");
+        QCOMPARE(edit->text(), QString("typed-through-fade"));
+        QTest::mouseClick(button, Qt::LeftButton);
+        QCOMPARE(activations, 1);
+        QCOMPARE(target->focusWidget(), static_cast<QWidget *>(button));
+        QVERIFY(target->isVisible());
+
+        ui::setReducedMotion(true);
+        QVERIFY(!fade->running());
+        QVERIFY(!fade->isVisible());
+        QCOMPARE(edit->text(), QString("typed-through-fade"));
+        QCOMPARE(activations, 1);
+        QCOMPARE(target->focusWidget(), static_cast<QWidget *>(button));
+
+        ui::setReducedMotion(false);
+        fade->play();
+        QVERIFY(fade->running());
+        target->hide();
+        QVERIFY(!fade->running());
+        target->show();
+        QVERIFY(target->isVisible());
+        QVERIFY(!fade->isVisible());
+        QCOMPARE(edit->text(), QString("typed-through-fade"));
+        QCOMPARE(activations, 1);
+
+        fade->play();
+        QVERIFY(fade->running());
+        QPointer<QWidget> targetGuard(target);
+        QPointer<ui::FadeOverlay> fadeGuard(fade);
+        delete target; // the running child animation must not outlive its target
+        QVERIFY(targetGuard.isNull());
+        QVERIFY(fadeGuard.isNull());
     }
     void notifierPublishesCurrentTokensAndDisconnectsDestroyedListeners() {
         QSignalSpy changed(ui::themeNotifier(), &ui::ThemeNotifier::changed);

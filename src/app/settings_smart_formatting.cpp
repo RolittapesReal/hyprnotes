@@ -35,7 +35,7 @@ QLabel *wrapped(const QString &text, QWidget *parent, const char *role = "hint")
 
 void SettingsDialog::buildSmartFormattingControls(QVBoxLayout *layout, QWidget *parent) {
     layout->addSpacing(16);
-    layout->addWidget(wrapped(tr("SMART FORMATTING"), parent, "section"));
+    layout->addWidget(wrapped(tr("Smart formatting"), parent, "section"));
     m_smartMode = new QComboBox(parent);
     m_smartMode->setObjectName("hnSmartFormattingMode");
     m_smartMode->setAccessibleName(tr("Smart formatting mode"));
@@ -48,8 +48,10 @@ void SettingsDialog::buildSmartFormattingControls(QVBoxLayout *layout, QWidget *
     auto *reset = new QPushButton(tr("Reset learned preferences"), parent);
     reset->setObjectName("hnSmartFormattingReset");
     reset->setAutoDefault(false);
+    reset->setToolTip(tr("Resets immediately; Discard will not undo this."));
     layout->addWidget(reset);
-    layout->addWidget(wrapped(tr("FIXED RULES"), parent, "section"));
+    layout->addWidget(wrapped(tr("This reset takes effect immediately. Discard will not undo it."), parent));
+    layout->addWidget(wrapped(tr("Fixed rules"), parent, "section"));
     layout->addWidget(wrapped(tr("Fixed rules override personalization and exploration. Uncheck a rule to pause it. Conflicting rules cannot be saved."), parent));
     m_smartRules = new QListWidget(parent);
     m_smartRules->setObjectName("hnSmartFormattingRules");
@@ -93,7 +95,7 @@ void SettingsDialog::buildSmartFormattingControls(QVBoxLayout *layout, QWidget *
     layout->addWidget(remove);
     refreshSmartFormattingControls();
     connect(m_smartMode, &QComboBox::currentIndexChanged, this, [this](int index) {
-        auto options = m_c->settings().smartFormatting;
+        auto options = m_draft.smartFormatting;
         options.mode = SmartMode(index);
         saveSmartFormatting(options);
     });
@@ -102,20 +104,20 @@ void SettingsDialog::buildSmartFormattingControls(QVBoxLayout *layout, QWidget *
         showNote(tr("Learned preferences reset. Fixed rules were kept."));
     });
     connect(add, &QPushButton::clicked, this, [this, context, style, forbid] {
-        auto options = m_c->settings().smartFormatting;
+        auto options = m_draft.smartFormatting;
         options.rules.append({context->currentData().toInt(), SmartStyle(style->currentData().toInt()), forbid->isChecked(), true});
         saveSmartFormatting(options);
     });
     connect(remove, &QPushButton::clicked, this, [this] {
         const int row = m_smartRules->currentRow();
-        auto options = m_c->settings().smartFormatting;
+        auto options = m_draft.smartFormatting;
         if (row < 0 || row >= options.rules.size()) return;
         options.rules.removeAt(row);
         saveSmartFormatting(options);
     });
     connect(m_smartRules, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
         const int row = m_smartRules->row(item);
-        auto options = m_c->settings().smartFormatting;
+        auto options = m_draft.smartFormatting;
         if (row < 0 || row >= options.rules.size()) return;
         options.rules[row].enabled = item->checkState() == Qt::Checked;
         saveSmartFormatting(options);
@@ -129,16 +131,15 @@ void SettingsDialog::saveSmartFormatting(const SmartFormatting &options) {
         refreshSmartFormattingControls();
         return;
     }
-    auto settings = m_c->settings();
-    settings.smartFormatting = options;
-    m_c->applySettings(settings, m_c->prefs());
+    m_draft.smartFormatting = options;
+    updateDraftState();
     refreshSmartFormattingControls();
     showNote({});
 }
 
 void SettingsDialog::refreshSmartFormattingControls() {
     if (!m_smartMode || !m_smartRules) return;
-    const auto options = m_c->settings().smartFormatting;
+    const auto options = m_draft.smartFormatting;
     const QSignalBlocker modeBlocker(m_smartMode), ruleBlocker(m_smartRules);
     m_smartMode->setCurrentIndex(int(options.mode));
     const int selected = m_smartRules->currentRow();

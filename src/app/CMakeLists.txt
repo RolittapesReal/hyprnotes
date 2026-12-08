@@ -101,7 +101,7 @@ foreach(src ${HN_APP_TESTS})
     add_test(NAME ${t} COMMAND ${t})
     set_tests_properties(${t} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${test_qpa}" TIMEOUT 120)
   endif()
-  if(t STREQUAL "app_a11y_test" OR t STREQUAL "app_settings_polish_test")
+  if(t STREQUAL "app_a11y_test" OR t STREQUAL "app_settings_polish_test" OR t STREQUAL "app_assistants_settings_test")
     # QWindowSystemInterface is test-only here, to resize offscreen QScreen without touching the host desktop.
     set(QT_NO_PRIVATE_MODULE_WARNING ON)
     find_package(Qt6GuiPrivate REQUIRED CONFIG)

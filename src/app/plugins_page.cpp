@@ -33,6 +33,10 @@ using namespace hn::plugins;
 namespace hn::app {
 
 namespace {
+QString settingKey(const QString &pluginId, const QString &settingId) { return pluginId + QLatin1Char('/') + settingId; }
+}
+
+namespace {
 enum Role { IdRole = Qt::UserRole, StatusRole, MetaRole, NativeRole };
 
 // Keep QLabel wrapping and mnemonic support, but give the whole caption the
@@ -156,16 +160,19 @@ QString PluginsPage::chipFor(Status s) {
 }
 
 PluginsPage::PluginsPage(AppController *c, QWidget *parent) : QWidget(parent), m_c(c) {
+    setObjectName("hnPluginsPage");
     setAcceptDrops(false);   // the settings dialog owns drag and drop
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     auto *outer = new QScrollArea(this);
     outer->setObjectName("hnPluginsScroll");
+    outer->viewport()->setObjectName("hnPluginsViewport");
     outer->setAccessibleName(tr("Installed plugins and marketplace"));
     outer->setWidgetResizable(true);
     outer->setFrameShape(QFrame::NoFrame);
     outer->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *content = new QWidget;
+    content->setObjectName("hnPluginsContent");
     auto *root = new QVBoxLayout(content);
     root->setContentsMargins(24, 16, 24, 16);
     root->setSpacing(8);
@@ -200,7 +207,9 @@ PluginsPage::PluginsPage(AppController *c, QWidget *parent) : QWidget(parent), m
     m_tabs->setTabToolTip(1, tr("Find plugins in the community registry"));
     root->addWidget(m_tabs);
     m_stack = new QStackedWidget(this);
+    m_stack->setObjectName("hnPluginsStack");
     auto *installedPane = new QWidget(m_stack);
+    installedPane->setObjectName("hnPluginsInstalledPane");
     auto *ilay = new QVBoxLayout(installedPane);
     ilay->setContentsMargins(0, 8, 0, 0);
     ilay->setSpacing(8);
@@ -245,12 +254,14 @@ PluginsPage::PluginsPage(AppController *c, QWidget *parent) : QWidget(parent), m
     m_list->setAccessibleName(tr("Installed plugins"));
     auto *scroll = new QScrollArea(this);
     scroll->setObjectName("hnPluginDetailScroll");
+    scroll->viewport()->setObjectName("hnPluginDetailViewport");
     scroll->setAccessibleName(tr("Plugin details"));
     scroll->setMinimumHeight(240);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);   // labels wrap instead
     m_detail = new QWidget;
+    m_detail->setObjectName("hnPluginDetailContent");
     m_detail->installEventFilter(this);
     m_detailLay = new QVBoxLayout(m_detail);
     m_detailLay->setContentsMargins(20, 0, 4, 0);
@@ -298,6 +309,50 @@ void PluginsPage::arrange() {
 void PluginsPage::showBrowse() { m_tabs->setCurrentIndex(1); }
 void PluginsPage::showInstalled() { m_tabs->setCurrentIndex(0); }
 
+void PluginsPage::setSettingsDraftMode(bool enabled) {
+    m_settingsDraftMode = enabled;
+}
+
+void PluginsPage::stageSetting(const QString &pluginId, const QString &settingId, const QVariant &value) {
+    auto *manager = m_c->plugins().managerIfActive();
+    if (!manager) return;
+    const QString key = settingKey(pluginId, settingId);
+    if (manager->host()->setting(pluginId, settingId) == value) m_pendingSettings.remove(key);
+    else m_pendingSettings.insert(key, value);
+    emit pendingSettingsChanged();
+}
+
+bool PluginsPage::applyPendingSettings(QStringList *errors) {
+    auto *manager = m_c->plugins().managerIfActive();
+    if (!manager) return m_pendingSettings.isEmpty();
+    bool ok = true;
+    for (auto it = m_pendingSettings.begin(); it != m_pendingSettings.end();) {
+        const int slash = it.key().indexOf(QLatin1Char('/'));
+        const QString pluginId = it.key().left(slash), settingId = it.key().mid(slash + 1);
+        if (manager->host()->setSetting(pluginId, settingId, it.value())) it = m_pendingSettings.erase(it);
+        else { ok = false; if (errors) errors->append(tr("Could not save setting \"%1\" for plugin \"%2\".").arg(settingId, pluginId)); ++it; }
+    }
+    emit pendingSettingsChanged();
+    rebuildDetail();
+    return ok;
+}
+
+void PluginsPage::discardPendingSettings() {
+    if (m_pendingSettings.isEmpty()) return;
+    m_pendingSettings.clear();
+    emit pendingSettingsChanged();
+    rebuildDetail();
+}
+
+void PluginsPage::resetPendingSettings() {
+    auto *manager = m_c->plugins().manager();
+    if (!manager) return;
+    for (const auto &setting : manager->registry()->settings())
+        m_pendingSettings.insert(settingKey(setting.pluginId, setting.id), setting.def);
+    emit pendingSettingsChanged();
+    rebuildDetail();
+}
+
 void PluginsPage::resizeEvent(QResizeEvent *e) {
     QWidget::resizeEvent(e);
     arrange();
@@ -327,6 +382,11 @@ void PluginsPage::updateChips() {
 
 void PluginsPage::restyle() {
     const auto &t = ui::theme();
+    const auto surfaces = hn::theme::surfaces(t);
+    setStyleSheet(QString("QWidget#hnPluginsPage, QScrollArea#hnPluginsScroll, QWidget#hnPluginsViewport, "
+                         "QWidget#hnPluginsContent, QStackedWidget#hnPluginsStack, QWidget#hnPluginsInstalledPane, "
+                         "QScrollArea#hnPluginDetailScroll, QWidget#hnPluginDetailViewport, QWidget#hnPluginDetailContent "
+                         "{ background: %1; }").arg(surfaces.editor.name()));
     m_warningFrame->setStyleSheet(QString("QFrame#hnPluginsWarning { background: %1; border: 1px solid %2; border-left: 6px solid %2; }").arg(t.surface.name(), t.danger.name()));
     const int px = qMax(18, t.baseSize);
     m_warningIcon->setPixmap(warningIcon(t.danger, px).pixmap(px, px));
@@ -501,7 +561,9 @@ void PluginsPage::rebuildDetail() {
             lab->setWordWrap(true);
             lab->setTextFormat(Qt::PlainText);
             m_detailLay->addWidget(lab);
-            const QVariant cur = mgr->host()->setting(m.id, s.id);
+            const QString key = settingKey(m.id, s.id);
+            const QVariant effective = mgr->host()->setting(m.id, s.id);
+            const QVariant cur = m_pendingSettings.contains(key) ? m_pendingSettings.value(key) : effective;
             const QString pid = m.id, sid = s.id;
             QWidget *ed = nullptr;
             QWidget *field = nullptr;
@@ -517,18 +579,27 @@ void PluginsPage::rebuildDetail() {
                 row->addWidget(lab, 1);
                 lab->setBuddy(cb);
                 cb->setChecked(cur.toBool());
-                connect(cb, &QCheckBox::toggled, this, [mgr, pid, sid](bool v) { mgr->host()->setSetting(pid, sid, v); });
+                connect(cb, &QCheckBox::toggled, this, [this, mgr, pid, sid](bool v) {
+                    if (m_settingsDraftMode) stageSetting(pid, sid, v);
+                    else mgr->host()->setSetting(pid, sid, v);
+                });
                 ed = cb;
             } else if (s.type == "number") {
                 auto *sp = new QDoubleSpinBox(m_detail);
                 sp->setRange(-1e9, 1e9);
                 sp->setDecimals(4);
                 sp->setValue(cur.toDouble());
-                connect(sp, &QDoubleSpinBox::editingFinished, this, [mgr, pid, sid, sp] { mgr->host()->setSetting(pid, sid, sp->value()); });
+                connect(sp, &QDoubleSpinBox::valueChanged, this, [this, mgr, pid, sid, sp](double) {
+                    if (m_settingsDraftMode) stageSetting(pid, sid, sp->value());
+                    else mgr->host()->setSetting(pid, sid, sp->value());
+                });
                 ed = sp;
             } else {
                 auto *le = new QLineEdit(cur.toString(), m_detail);
-                connect(le, &QLineEdit::editingFinished, this, [mgr, pid, sid, le] { mgr->host()->setSetting(pid, sid, le->text()); });
+                connect(le, &QLineEdit::textChanged, this, [this, mgr, pid, sid](const QString &value) {
+                    if (m_settingsDraftMode) stageSetting(pid, sid, value);
+                    else mgr->host()->setSetting(pid, sid, value);
+                });
                 ed = le;
             }
             ed->setProperty("settingId", s.id);

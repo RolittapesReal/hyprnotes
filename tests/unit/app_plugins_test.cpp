@@ -1235,13 +1235,25 @@ hn.command{ id = "findall", title = "Find all", key = "Ctrl+Shift+F", run = func
         QVERIFY(loud);
         QVERIFY(!loud->isChecked());
         loud->setChecked(true);
-        QCOMPARE(c.plugins().manager()->host()->setting("hello", "loud").toBool(), true);
+        QCOMPARE(c.plugins().manager()->host()->setting("hello", "loud").toBool(), false);
+        QVERIFY(dlg.applyButton()->isEnabled());
         auto *greet = qobject_cast<QLineEdit *>(page->settingEditors()[0]);
         QVERIFY(greet);
         QCOMPARE(greet->text(), QString("Hello"));
         greet->setText("Howdy");
         greet->editingFinished();
+        QCOMPARE(c.plugins().manager()->host()->setting("hello", "greeting").toString(), QString("Hello"));
+        dlg.applyButton()->click();
+        QCOMPARE(c.plugins().manager()->host()->setting("hello", "loud").toBool(), true);
         QCOMPARE(c.plugins().manager()->host()->setting("hello", "greeting").toString(), QString("Howdy"));
+        auto *loudNow = qobject_cast<QCheckBox *>(page->settingEditors()[1]);
+        auto *greetNow = qobject_cast<QLineEdit *>(page->settingEditors()[0]);
+        QVERIFY(loudNow && greetNow);
+        loudNow->setChecked(false);
+        loudNow->setChecked(true);
+        greetNow->setText("Hello");
+        greetNow->setText("Howdy");
+        QVERIFY(!dlg.applyButton()->isEnabled()); // Returning both editors to the applied value clears their draft.
         auto *session = c.openSticky("a.md");
         session->editor()->visualEdit()->moveCursor(QTextCursor::End);
         typeText(session, " ::hello");
@@ -1256,7 +1268,9 @@ hn.command{ id = "findall", title = "Find all", key = "Ctrl+Shift+F", run = func
         QVERIFY(greet);
         greet->setText("Disabled edit");
         greet->editingFinished();
-        QCOMPARE(c.plugins().manager()->host()->setting("hello", "greeting").toString(), QString("Disabled edit"));
+        QCOMPARE(c.plugins().manager()->host()->setting("hello", "greeting").toString(), QString("Howdy"));
+        dlg.discardButton()->click();
+        QCOMPARE(c.plugins().manager()->host()->setting("hello", "greeting").toString(), QString("Howdy"));
         page->showAudit("hello");
         auto *audit = dlg.findChild<QDialog *>("hnAuditDialog");
         QVERIFY(audit);
@@ -1281,6 +1295,37 @@ hn.command{ id = "findall", title = "Find all", key = "Ctrl+Shift+F", run = func
         QVERIFY(AppController::pluginPathFromMime(&bad).isEmpty());
         QMimeData none;
         QVERIFY(AppController::pluginPathFromMime(&none).isEmpty());
+    }
+
+    void pluginSettingsRemainPendingAfterPersistenceFailure() {
+        Lib l;
+        auto o = l.opts();
+        o.pluginHooks.consent = [](const ConsentRequest &) { return true; };
+        AppController c(o);
+        c.start(Action::Background);
+        SettingsDialog dlg(&c);
+        dlg.showTab(SettingsDialog::kPluginsTab);
+        dlg.show();
+        auto *page = dlg.pluginsPage();
+        QTRY_VERIFY(c.plugins().active());
+        QVERIFY(page->installPath(fx("hello")));
+        page->select("hello");
+        QCOMPARE(page->statusText("hello"), QStringLiteral("ENABLED"));
+        auto *greet = qobject_cast<QLineEdit *>(page->settingEditors()[0]);
+        QVERIFY(greet);
+        greet->setText("Pending");
+        const QString blockedStorage = l.state + QStringLiteral("/plugin-data/hello.json");
+        QVERIFY(QDir().mkpath(blockedStorage));
+
+        dlg.applyButton()->click();
+
+        QCOMPARE(c.plugins().manager()->host()->setting("hello", "greeting").toString(), QStringLiteral("Hello"));
+        QVERIFY(dlg.applyButton()->isEnabled());
+        QVERIFY(dlg.note().contains(QStringLiteral("Could not save setting")));
+        dlg.discardButton()->click();
+        QVERIFY(!dlg.applyButton()->isEnabled());
+        QCOMPARE(c.plugins().manager()->host()->setting("hello", "greeting").toString(), QStringLiteral("Hello"));
+        QVERIFY(QDir(blockedStorage).removeRecursively());
     }
 
     // ---------------------------------------------------------------- screenshots (opt-in)

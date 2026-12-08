@@ -7,6 +7,7 @@
 
 class QPushButton;
 class QScrollArea;
+class QButtonGroup;
 
 namespace hn::app {
 
@@ -19,6 +20,7 @@ class StatusStrip : public QWidget {
 public:
     static constexpr int kRow = 28;
     explicit StatusStrip(AppController *c, QWidget *parent = nullptr);
+    void setModeControlsEnabled(bool enabled);
     void setSession(NoteSession *s);
     void setHeightBudget(int height);
     void flash(const QString &message);          // transient info/error line (6 s, single-shot timer)
@@ -37,6 +39,8 @@ private:
     QScrollArea *m_scroll;
     QWidget *m_content;
     bool m_layoutBusy = false;
+    bool m_refreshBusy = false;
+    bool m_modeControlsEnabled = false;
     int m_heightBudget = -1;
     AppController *m_c;
     QPointer<NoteSession> m_s;
@@ -45,6 +49,8 @@ private:
     QLabel *m_label;
     ui::ElidedLabel *m_detail;
     QLabel *m_chip, *m_hint;
+    QPushButton *m_modeVisual, *m_modeSource;
+    QButtonGroup *m_modeGroup;
     QWidget *m_actions;
     QHash<QString, QPushButton *> m_buttons;
     QTimer m_flashTimer;

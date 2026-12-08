@@ -17,9 +17,34 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/examples/mods/uppercase-selection DESTIN
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/examples/plugins/ DESTINATION ${_share}/examples/plugins)
 install(FILES ${PROJECT_SOURCE_DIR}/src/mods/include/hyprnotes/mod_api.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hyprnotes)
 
-install(FILES ${PROJECT_SOURCE_DIR}/CHANGELOG.md ${PROJECT_SOURCE_DIR}/SECURITY.md
-              ${PROJECT_SOURCE_DIR}/README.md ${PROJECT_SOURCE_DIR}/docs/install.md ${PROJECT_SOURCE_DIR}/docs/beta.md ${PROJECT_SOURCE_DIR}/docs/testing.md
-              ${PROJECT_SOURCE_DIR}/docs/smart-formatting.md
-              ${PROJECT_SOURCE_DIR}/docs/assistants.md ${PROJECT_SOURCE_DIR}/docs/mods.md ${PROJECT_SOURCE_DIR}/docs/plugins.md ${PROJECT_SOURCE_DIR}/docs/plugin-api.md ${PROJECT_SOURCE_DIR}/docs/theme-reference.md
-        DESTINATION ${CMAKE_INSTALL_DOCDIR})
+set(_hyprnotes_doc_stage "${CMAKE_CURRENT_BINARY_DIR}/hyprnotes-install-docs")
+file(MAKE_DIRECTORY "${_hyprnotes_doc_stage}")
+function(_hyprnotes_install_public_guide _source)
+  get_filename_component(_name "${_source}" NAME)
+  file(READ "${PROJECT_SOURCE_DIR}/${_source}" _contents)
+  # The source tree remains canonical; adapt only documented link destinations
+  # in the generated install copy so the flat /usr/share/doc layout resolves.
+  string(REPLACE "](docs/" "](" _contents "${_contents}")
+  string(REPLACE "](LICENSE)" "](../../licenses/hyprnotes/LICENSE)" _contents "${_contents}")
+  string(REPLACE "](src/theme/fonts/OFL.txt)" "](../../licenses/hyprnotes/DM-Sans-OFL.txt)" _contents "${_contents}")
+  string(REPLACE "](src/theme/fonts/SOURCE.txt)" "](../../licenses/hyprnotes/DM-Sans-SOURCE.txt)" _contents "${_contents}")
+  string(REPLACE "](../examples/plugins)" "](../../hyprnotes/examples/plugins)" _contents "${_contents}")
+  file(WRITE "${_hyprnotes_doc_stage}/${_name}" "${_contents}")
+  install(FILES "${_hyprnotes_doc_stage}/${_name}" DESTINATION ${CMAKE_INSTALL_DOCDIR})
+endfunction()
+
+foreach(_guide IN ITEMS
+    CHANGELOG.md SECURITY.md README.md
+    docs/install.md docs/beta.md docs/testing.md docs/settings.md docs/smart-formatting.md
+    docs/assistants.md docs/mods.md docs/plugins.md docs/plugin-api.md docs/theme-reference.md
+    docs/roadmap-to-1.0.md)
+  _hyprnotes_install_public_guide("${_guide}")
+endforeach()
+install(FILES ${PROJECT_SOURCE_DIR}/docs/images/app-organizer-light.png
+              ${PROJECT_SOURCE_DIR}/docs/images/settings-apply-discard-light.png
+        DESTINATION ${CMAKE_INSTALL_DOCDIR}/images)
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hyprnotes)
+install(FILES ${PROJECT_SOURCE_DIR}/src/theme/fonts/OFL.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hyprnotes RENAME DM-Sans-OFL.txt)
+install(FILES ${PROJECT_SOURCE_DIR}/src/theme/fonts/SOURCE.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/hyprnotes RENAME DM-Sans-SOURCE.txt)

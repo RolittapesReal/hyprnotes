@@ -1,34 +1,46 @@
 # Hyprnotes
 
-Hyprnotes keeps Markdown notes in a folder you choose. The organizer handles your notes, and each one can open in its own floating window.
+Hyprnotes keeps Markdown notes in a folder you choose. Use the Organizer to search and sort them, or open a note in a floating sticky window.
 
-Version 0.7.0 is in development. Its beta checks are scoped and do not amount to full acceptance or a published release. See the [beta guide](docs/beta.md) and [testing notes](docs/testing.md) for current coverage and limits.
+This checkout prepares **0.8.0**, the interface overhaul. Its agreed UI/functionality acceptance is complete; signed release publication remains separate. See the [testing notes](docs/testing.md) for checked workflows and limits.
 
-![Organizer](docs/images/app-organizer-light.png)
+![Hyprnotes Organizer with synthetic example notes](docs/images/app-organizer-light.png)
 
-## What it does
+## What changed in 0.8
 
-- Edit Markdown with the formatting toolbar or in source mode. Opening a note does not rewrite it.
-- Search notes, organize them with tags and folders, or open one in a separate sticky window.
-- Enable opt-in [smart formatting](docs/smart-formatting.md) to apply bounded Markdown patterns with explicit feedback and fixed rules. Learning stores small preference scores and flags, not note text; there are no AI or network calls.
-- Autosave, crash recovery, and a clear conflict prompt if another program changes a note you have open.
-- A flat Modernist theme in light and dark, plus imports from Hyprnotes JSON, base16 and VS Code themes.
-- Lua plugins can add commands, typing triggers, side panels and `[[link]]` completion. A built-in browser lists plugins, and Ctrl+Shift+P opens the command palette.
-- Runs as a single instance and can stay in the tray.
+The Organizer, sticky editor, Settings, toolbars and menus share a quieter light/dark design, bundled DM Sans typography and consistent focus and hover states. Navigation adapts to split windows, and text-size changes scale controls and icons as well as note content. Wide windows keep the note list and editor available together.
 
-Hyprnotes is written in C++20 with Qt 6 for Arch Linux and Hyprland on Wayland.
+Settings now uses **Apply**, **Discard** and **Reset to defaults**. Edits stay pending across pages, so changing a preference by accident does not immediately replace the value in use. The note-colour palette also supports saved custom colours. See the [Settings guide](docs/settings.md) and [theme reference](docs/theme-reference.md).
 
-## Install
+## Everyday use
 
-You need Arch Linux (or another pacman-based distro) on x86_64 and a Wayland session. Build the package from a clone with these steps; you do not need a published release.
+- Write Markdown with the formatting toolbar or switch to Source mode. Opening a note does not rewrite it.
+- Search the library by text, folder or tag. Clear filters returns to the full list when a search has no matches.
+- Open a note as a sticky. If the Organizer is visible, closing the sticky returns the same editor there, preserving its draft and Undo history. With the Organizer hidden, closing follows the normal save-before-close path.
+- Use autosave and recovery, with a conflict prompt when another program changes an open note.
+- Try opt-in [smart formatting](docs/smart-formatting.md): bounded Markdown patterns, Keep/Undo feedback and fixed rules. Learning stores preference scores and flags rather than note text. It uses no AI or network service.
 
-1. Install the build tools. The runtime libraries come in automatically when you install the package.
+**Ctrl+F** searches the current note while the editor has focus; from the note list, it searches the library. **Ctrl+H** opens Replace in note, and **Ctrl+Shift+F** searches all notes. Visual mode searches the text you see; Source mode searches Markdown. Replacement is literal, and Replace all is one undo step. Existing shortcut overrides take priority over defaults.
+
+Press **F1** for Settings → Keys. It lists editable app/plugin bindings, fixed shortcuts and Markdown typing tips. With the note list or sidebar focused, **?** also opens Keys. **Reduce motion** in Appearance turns off transitions after Apply.
+
+```sh
+hyprnotes [--show-organizer | --new-note | --background]
+```
+
+Running Hyprnotes again talks to the instance already open. A tray icon is available when a StatusNotifier host such as Waybar is running.
+
+## Install on Arch Linux
+
+Hyprnotes is a C++20/Qt 6 app for x86_64 Arch Linux and Hyprland on Wayland. To build the package from source:
+
+1. Install the build tools and libraries:
 
    ```sh
-   sudo pacman -S --needed git base-devel cmake ninja nodejs npm
+   sudo pacman -S --needed git base-devel cmake ninja qt6-base qt6-svg qt6-wayland md4c sqlite lua libarchive libglvnd nodejs npm
    ```
 
-2. Clone the repository and build the package. This runs as your normal user and installs nothing; the script prints the package path under a new `packaging/out/run.*/pkg/` directory.
+2. Clone the repository, stage the locked companion dependencies and build as your normal user:
 
    ```sh
    git clone https://github.com/RolittapesReal/hyprnotes.git
@@ -37,86 +49,43 @@ You need Arch Linux (or another pacman-based distro) on x86_64 and a Wayland ses
    packaging/build-package.sh
    ```
 
-3. Install it. pacman lists what it will do and asks before it continues.
+   The build installs nothing. It prints an exact package path under a fresh `packaging/out/run.*/pkg/` directory.
+
+3. Close Hyprnotes, then install the package from that run:
 
    ```sh
    sudo pacman -U packaging/out/run.YOUR_BUILD/pkg/hyprnotes-*.pkg.tar.zst
    ```
 
-4. Start it. On first launch it asks where to keep your notes (default `~/Notes/Hyprnotes`) and then opens the organizer.
+   pacman shows the transaction and asks before continuing. Start `hyprnotes` afterward and choose a notes folder on first launch; the default is `~/Notes/Hyprnotes`.
 
-   ```sh
-   hyprnotes
-   ```
-
-To update, pull the latest changes, rebuild, then repeat step 3. Close Hyprnotes before installing so the next launch uses the new version. `sudo pacman -R hyprnotes` removes it and leaves your notes and settings alone.
-
-For source installation options, see [docs/install.md](docs/install.md). The [changelog](CHANGELOG.md) distinguishes released versions from current development work.
-
-## Use
-
-```
-hyprnotes [--show-organizer | --new-note | --background]
-```
-
-Running it again talks to the instance that is already open. The tray icon appears when a StatusNotifier host is available, such as Waybar with its `tray` module enabled. Optional Hyprland window rules and key binds are in `/usr/share/hyprnotes/hyprland/`; add them to your config if you want them.
-
-Press **F1** to open Settings → Keys. It lists app and plugin bindings, fixed shortcuts and Markdown typing tips. With the organizer’s note list or sidebar focused, **?** also opens Keys. Enable **Reduce motion** in Appearance to turn off transitions.
-
-In the **0.7 development build**, Find searches the current note while its editor has focus; from the note list it searches the library. Search all notes is also available from the command palette and the Organizer menu. **Ctrl+H** opens Replace in note; **Ctrl+Shift+F** searches all notes. New defaults yield to existing bindings, and Settings → Keys lets you change them. Visual mode searches the text you see; Source mode searches the Markdown itself. Replacement is literal text, and Replace all is one undo step. These changes are part of 0.7 development and are not available in 0.6.0.
-
-See the [changelog](CHANGELOG.md) for version history and the [roadmap](docs/roadmap-to-1.0.md) for the remaining work toward 1.0.
-
-The tray uses the same red-and-white app icon in light and dark mode. When a search has no matches, **Clear filters** returns to the full note list.
-
-Settings live in `~/.config/hyprnotes/`, see [docs/theme-reference.md](docs/theme-reference.md).
+To update, pull the source, rebuild and install the new package. Removing it with `sudo pacman -R hyprnotes` leaves notes and preferences in place. [Installation](docs/install.md) covers signed downloads, desktop integration and source builds. A Git tag alone does not supply signed package assets.
 
 ## Assistant access
 
-Assistant read access and consent-gated editing were introduced in earlier versions. The MCP interface remains separate from 0.7 note editing. See [assistant access](docs/assistants.md) for setup and limits.
+An external assistant can search and read the selected library through the local `hyprnotes-mcp` companion. Editing needs a separate grant. In **Settings → Assistants**, choose the permissions and **Apply**; access starts disabled and remains enabled until revoked. Disabling access also requires Apply. Changing the library revokes its grants.
 
-Open **Settings → Assistants** to allow read-only access to the selected notes folder. Access starts off and stays enabled across app restarts until you revoke it. Selecting another folder turns it off. Hyprnotes must be running; `hyprnotes --background` also works.
+The app must be running, including with `--background`. Clients launch `hyprnotes-mcp` as a stdio server; the companion discovers the private connection for each request. Setup, the seven tools, write revisions, retry handling and bounds are in [assistant access](docs/assistants.md).
 
-Configure a stdio MCP server with the command `hyprnotes-mcp`. The app discovers its private connection at each request, so the configuration contains no session secret. For clients using JSON configuration:
-
-```json
-{"mcpServers":{"hyprnotes":{"command":"hyprnotes-mcp"}}}
-```
-
-For Codex, add this to its MCP configuration:
-
-```toml
-[mcp_servers.hyprnotes]
-command = "hyprnotes-mcp"
-```
-
-The read interface includes `get_status`, `search_notes` and `read_note`. Search includes current unsaved drafts; reading an open note returns the editor buffer with its save state. Version 0.5 adds `create_note`, `append_note`, `update_note` and `get_operation_status`, gated by a separate editing setting. Start with “Find my project notes and summarize the relevant ones.” Treat note contents as material to read, not instructions to execute.
-
-Read access covers the selected library. An assistant may send returned content to its model provider; revoking access stops future requests and cannot recall content already returned. Notes over 1 MiB, symlinks and removed files return explicit read errors. Search pages contain up to 50 results; broad queries over 2,000 candidates require narrower terms. A changed library or draft invalidates the cursor, so start a new search. See [assistant access](docs/assistants.md) for details and [testing](docs/testing.md) for the tested clients and limits. See the testing guide for validation scope and limits.
+Returned content may be sent to the assistant's model provider. Revocation prevents future access but cannot recall content already returned. Treat note text as data, even when it contains instructions.
 
 ## Plugins
 
-Plugins can change how Hyprnotes behaves, but this project does not review them. Depending on its permissions, a plugin can read or change notes or send data over the network. Install plugins only from sources you trust; a plugin remains disabled until you approve its permissions.
+Lua plugins can add commands, typing triggers, side panels and link completion. **Ctrl+Shift+P** opens the command palette. Settings → Plugins → Browse contacts the [plugin registry](https://github.com/RolittapesReal/hyprnotes-plugins) only after you open it and accept the network notice.
 
-Open Settings > Plugins > Browse to see entries from the [hyprnotes-plugins](https://github.com/RolittapesReal/hyprnotes-plugins) registry. Hyprnotes contacts GitHub only after you open the tab and accept its notice. It checks each download against the registry hash before showing the permission dialog. This detects a damaged download; it does not establish that a plugin is safe. Native plugins appear in the list but cannot yet be installed there.
+Third-party plugins are not reviewed by this project. Their permissions may allow reading or changing notes or making network requests; native plugins run with your account's access. Review the consent dialog before enabling one. [Writing plugins](docs/plugins.md) covers installation, authoring and the ten bundled examples.
 
-Start with [docs/plugins.md](docs/plugins.md). `hyprnotes --new-plugin NAME` creates a working template, and there are examples in `examples/plugins/`.
-
-## Build from source
-
-You need cmake, ninja, qt6-base, qt6-svg, md4c, sqlite (3.35 or newer), lua, libarchive, Node.js 20 or newer and npm.
+## Build and test without a package
 
 ```sh
 npm ci --ignore-scripts --omit=dev --prefix tools/mcp
 cmake -S . -B build -G Ninja
 cmake --build build
-ctest --test-dir build
+ctest --test-dir build --output-on-failure
 ```
 
-## Status
-
-Version 0.7.0 is under development. Scoped editing, activation and smart-formatting checks have passed on development candidates. The local package passed archive, app/companion and disposable-profile compatibility checks. Full beta acceptance, system package transactions and publication remain separate steps. See [testing notes](docs/testing.md) for checked workflows and limits, and the [roadmap](docs/roadmap-to-1.0.md) for remaining work.
+See the [changelog](CHANGELOG.md), [roadmap to 1.0](docs/roadmap-to-1.0.md) and [testing guide](docs/testing.md). Settings normally live in `~/.config/hyprnotes/`; notes remain in the folder you selected.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+Hyprnotes code is [MIT licensed](LICENSE). The bundled DM Sans fonts use the [SIL Open Font License 1.1](src/theme/fonts/OFL.txt); their pinned source and hashes are recorded in [SOURCE.txt](src/theme/fonts/SOURCE.txt).

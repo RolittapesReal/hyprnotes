@@ -121,6 +121,7 @@ public:
     NoteSession *openInOrganizer(const QString &rel);
     bool popOut(const QString &rel);
     bool popIn(const QString &rel);
+    void closeStickyByUser(const QString &rel);
     void closeNote(const QString &rel, bool discard = false);   // save-aware; refused closes keep the editor visible
     void discardNote(const QString &rel);                       // confirmed explicit discard
     bool renameNote(const QString &rel, const QString &newTitle, QString *err = nullptr);   // plain rename, links in other notes are not touched
@@ -133,6 +134,9 @@ public:
     bool deleteNote(const QString &rel, QString *err = nullptr);
     int noteColor(const QString &rel) { return m_noteState.color(rel); }
     void setNoteColor(const QString &rel, int idx);
+    QColor noteColorValue(const QString &rel) const;
+    QStringList customNoteColors() const { return m_noteState.customColors(); }
+    void setNoteCustomColor(const QString &rel, const QColor &color);
     bool editTags(const QString &rel, const QStringList &desired);
     bool runModCommand(const QString &rel, const QString &commandId);   // a (migrated) native plugin command by its local id
     QList<hn::core::DirtyDoc> dirtyDocs() const;
@@ -160,6 +164,7 @@ public:
 
     // ---- settings / theme ----
     void applySettings(const hn::theme::Settings &s, const AppPrefs &p);
+    bool applySettingsChecked(const hn::theme::Settings &s, const AppPrefs &p);
     void resetSmartFormattingPreferences();
     // Import a theme file (Hyprnotes JSON, base16 YAML, VS Code JSON), select and apply it. *message: result / errors / warnings.
     bool importThemeFile(const QString &path, QString *message);
@@ -197,6 +202,7 @@ signals:
 
 private:
     void applySmartFormattingToSessions();
+    bool applySettingsInternal(const hn::theme::Settings &s, const AppPrefs &p, bool requirePersistence);
     void acceptSmartFormattingFeedback(hn::theme::SmartContext context, hn::theme::SmartStyle style,
                                       hn::theme::SmartFeedback feedback, hn::theme::SmartMode originMode,
                                       quint64 generation);
@@ -207,6 +213,8 @@ private:
     NoteSession *createSession(const QString &rel);
     StickyWindow *createSticky(NoteSession *s, bool focus, const hn::platform::WindowState *restore);
     void release(const QString &rel);
+    quint64 m_closeGeneration = 0;
+    QHash<QString, quint64> m_closeAttempts;
     void onCloseRefused(const QString &rel);
     void maybeExit();
     void finishOrganizerClose();

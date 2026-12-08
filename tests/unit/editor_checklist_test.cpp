@@ -87,8 +87,8 @@ private slots:
         const QRect done = ve(*f)->checkRect(f->v->document()->findBlockByNumber(1));
         // unchecked: hairline border colour on the edge, background inside (no native "X")
         QCOMPARE(px(open.topLeft()), t.border);
-        QCOMPARE(px(open.center()), t.bg);
-        for (int d = 3; d < 13; ++d) QCOMPARE(px(open.topLeft() + QPoint(d, d)), t.bg);   // diagonal an "X" would cross
+        QCOMPARE(px(open.center()), hn::theme::surfaces(t).editor);
+        for (int d = 3; d < 13; ++d) QCOMPARE(px(open.topLeft() + QPoint(d, d)), hn::theme::surfaces(t).editor);   // diagonal an "X" would cross
         // checked: accent fill with a light tick
         QCOMPARE(px(done.topLeft() + QPoint(1, 1)), t.accent);
         QCOMPARE(px(done.topLeft()), t.accent);

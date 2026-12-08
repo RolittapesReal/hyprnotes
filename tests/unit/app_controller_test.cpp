@@ -156,6 +156,8 @@ private slots:
         auto *replacement = editor->findChild<QLineEdit *>(QStringLiteral("findReplacement"));
         auto *scroll = editor->findChild<QScrollArea *>(QStringLiteral("findScroll"));
         QVERIFY(query && replacement && scroll);
+        QTRY_COMPARE(query->font().pixelSize(), 32); // the visible window applies the staged large-font theme asynchronously
+        QTRY_VERIFY(query->height() >= query->fontMetrics().height() + 8); // include the field's native padding and border
         QTRY_VERIFY2(scroll->viewport()->height() >= query->height(),
             qPrintable(QStringLiteral("find viewport %1px high cannot show %2px query; editor=%3x%4, sticky=%5x%6, status=%7px")
                 .arg(scroll->viewport()->height()).arg(query->height()).arg(editor->width()).arg(editor->height())

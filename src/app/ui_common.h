@@ -14,6 +14,7 @@
 #include <QWidget>
 #include <QKeySequence>
 #include <QMap>
+#include <QVector>
 
 class QScrollArea;
 
@@ -62,6 +63,7 @@ class IconButton : public QAbstractButton {
 public:
     explicit IconButton(const QString &iconName, const QString &tip, QWidget *parent = nullptr, int size = 28);
     void setIconName(const QString &n) { m_icon = n; update(); }
+    void setLabel(const QString &label) { m_label = label; syncMetrics(); update(); }
     QSize sizeHint() const override { return m_size; }
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -74,6 +76,7 @@ private:
     QString m_icon;
     QSize m_size;
     int m_referenceSide;
+    QString m_label;
     bool m_kbd = false;
 };
 
@@ -118,6 +121,7 @@ class FadeOverlay : public QWidget {
 public:
     explicit FadeOverlay(QWidget *target);
     QPixmap snapshot(QWidget *source = nullptr);
+    void setDuration(int milliseconds) { m_duration = qBound(0, milliseconds, 200); }
     void play(const QPixmap &previous = {});
     void cancel();
     bool running() const { return m_anim.state() == QAbstractAnimation::Running; }
@@ -128,6 +132,7 @@ private:
     QVariantAnimation m_anim;
     QWidget *m_target;
     int m_alpha = 0;
+    int m_duration = 180;
     QPixmap m_previous;
 };
 
@@ -136,20 +141,35 @@ class SwatchPopover : public QWidget {
     Q_OBJECT
 public:
     explicit SwatchPopover(int current, QWidget *parent = nullptr);
+    SwatchPopover(int current, const QColor &currentCustom, const QStringList &customColors, QWidget *parent = nullptr);
     static QString colorName(int i);
     void popup(const QPoint &globalTopLeft);
 signals:
     void picked(int index);
+    void customPicked(const QColor &color);
 protected:
     void paintEvent(QPaintEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
     void keyPressEvent(QKeyEvent *) override;
+    bool eventFilter(QObject *, QEvent *) override;
     void leaveEvent(QEvent *) override { m_hover = -1; update(); }
 private:
     QRect swatch(int i) const;
     int at(const QPoint &p) const;
+    QRect customSwatch(int i) const;
     int m_current, m_focus, m_hover = -1;
+    QColor m_currentCustom;
+    QStringList m_customColors;
+    bool m_extended = false;
+    int m_swatchTop = 50;
+    int m_sectionDivider = 91;
+    int m_customLabelTop = 98;
+    int m_customTop = 132;
+    int m_titleHeight = 16;
+    QVector<QPointer<QPushButton>> m_customButtons;
+    QVector<QPointer<QPushButton>> m_presetButtons;
+    QPointer<QPushButton> m_addColorButton;
 };
 
 enum class Art { Stack, Search, Note, Stickies, Shapes };

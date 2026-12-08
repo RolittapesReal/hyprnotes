@@ -6,4 +6,6 @@ Settings: folder (default `daily`) and the template text.
 
 Note: plugin API 1 can create notes but cannot switch the editor to a note, so open the note from the library afterwards.
 
+Choose Apply in Settings to save the folder or template before running the command.
+
 Permissions: `notes.read`, `notes.write` (dangerous: a plugin with this permission can overwrite and delete notes), `ui`.

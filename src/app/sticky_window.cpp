@@ -42,8 +42,9 @@ protected:
     void contextMenuEvent(QContextMenuEvent *e) override { if (onContext) onContext(e->globalPos()); }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
-        p.fillRect(rect(), ui::theme().surface);
-        p.fillRect(QRect(0, height() - 1, width(), 1), ui::theme().border);
+        const auto s = hn::theme::surfaces(ui::theme());
+        p.fillRect(rect(), s.panel);
+        p.fillRect(QRect(0, height() - 1, width(), 1), s.quietBoundary);
     }
 };
 
@@ -67,11 +68,11 @@ StickyWindow::StickyWindow(AppController *c, NoteSession *s)
     h->setContentsMargins(8, 0, 0, 0);
     h->setSpacing(0);
     m_chip = new ui::ChipButton(m_header);
-    m_format = new ui::IconButton("h1", tr("Formatting toolbar"), m_header, kHeader);
+    m_format = new ui::IconButton("format", tr("Formatting toolbar"), m_header, kHeader);
     m_format->setToolTip(tr("Show formatting toolbar"));
     m_format->setCheckable(true);
     m_format->installEventFilter(this);
-    m_popIn = new ui::IconButton("popin", tr("Move to Organizer"), m_header, kHeader);
+    m_popIn = new ui::IconButton("organizer", tr("Move to Organizer"), m_header, kHeader);
     m_close = new ui::IconButton("close", tr("Close note"), m_header, kHeader);
     m_windowActions = new ui::IconButton("more", tr("Window actions"), m_header, kHeader);
     m_windowActions->setObjectName("hnStickyWindowActions");
@@ -281,6 +282,10 @@ void StickyWindow::updateChip() {
 
 void StickyWindow::updateHeaderLayout() {
     if (!m_header || !m_windowActions) return;
+    // Keep the labelled disclosure in comfortable windows; a measured compact
+    // route retains the tooltip and keyboard name without squeezing the title.
+    const bool labelledFormat = width() >= ui::chromePx(520);
+    m_format->setLabel(labelledFormat ? tr("Format") : QString());
     const int side = qMax(m_format->height(), qMax(m_popIn->height(), m_close->height()));
     m_header->setFixedHeight(qMax(kHeader, qMax(side, QFontMetrics(ui::chromeFont(13, QFont::Bold)).height() + 8)));
     const int required = 8 + 48 + m_chip->sizeHint().width() + 8 + m_format->width() + m_popIn->width() + m_close->width()
@@ -369,10 +374,11 @@ void StickyWindow::changeEvent(QEvent *event) {
 void StickyWindow::paintEvent(QPaintEvent *) {
     QPainter p(this);
     const auto &t = ui::theme();
-    p.fillRect(rect(), t.bg);
-    p.setPen(isActiveWindow() ? t.muted : t.border);
+    const auto surfaces = hn::theme::surfaces(t);
+    p.fillRect(rect(), surfaces.editor);
+    p.setPen(isActiveWindow() ? surfaces.boundary : surfaces.quietBoundary);
     p.drawRect(rect().adjusted(0, 0, -1, -1));
-    p.fillRect(QRect(0, 0, 4, height()), ui::noteColor(m_c->noteColor(m_session->rel())));
+    p.fillRect(QRect(1, 0, qMax(0, width() - 2), 2), m_c->noteColorValue(m_session->rel()));
     if (!m_titled) {
         m_titled = true;   // first frame committed: from now on the window title may follow the note
         QTimer::singleShot(0, this, [this] { refreshTitle(); setWindowTitle(m_header->title->text()); });
@@ -423,7 +429,7 @@ void StickyWindow::keyPressEvent(QKeyEvent *e) {
 void StickyWindow::closeEvent(QCloseEvent *e) {
     if (m_transferred || m_c->exiting()) { e->accept(); return; }
     e->ignore();                          // the controller closes it once the save path allows
-    m_c->closeNote(m_session->rel());
+    m_c->closeStickyByUser(m_session->rel());
 }
 
 } // namespace hn::app

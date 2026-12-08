@@ -81,6 +81,8 @@ private:
     void restyle();
     void syncDock();
     void allocateColumns(int dockWidth = -1);
+    void setMobileNotesVisible(bool visible, bool focus = true);
+    void updateWritingMeasure();
 
     AppController *m_c;
     QString m_token, m_folder, m_tag, m_elsewhere;
@@ -90,6 +92,8 @@ private:
     RailModel *m_railModel;
     QListView *m_list, *m_rail;
     QLineEdit *m_search;
+    QLabel *m_listTitle = nullptr;
+    QLabel *m_listSubtitle = nullptr;
     QLabel *m_searchIcon = nullptr;
     ui::IconButton *m_clearBtn = nullptr;
     ui::ElidedLabel *m_count;
@@ -104,7 +108,7 @@ private:
     StatusStrip *m_status;
     ui::FadeOverlay *m_fade;
     QPushButton *m_newBtn;
-    ui::IconButton *m_settingsBtn, *m_popBtn, *m_moreBtn;
+    ui::IconButton *m_settingsBtn, *m_appMenuBtn, *m_popBtn, *m_moreBtn;
     QCache<QString, QPair<qint64, QString>> m_previews{500};
     QTimer m_debounce, m_refreshTimer;
     quint64 m_lastId = 0, m_rebaseRequestId = 0;
@@ -118,6 +122,11 @@ private:
     QWidget *m_railCol = nullptr, *m_listCol = nullptr, *m_editorCol = nullptr, *m_railLine = nullptr;
     ui::IconButton *m_railToggle = nullptr;
     bool m_compactRail = false, m_railOpen = false;
+    QWidget *m_mobileListNav = nullptr, *m_mobileEditorNav = nullptr;
+    QPushButton *m_mobileNotesBtn = nullptr, *m_mobileBackBtn = nullptr;
+    QPushButton *m_mobileLibraryBtn = nullptr, *m_mobileNewBtn = nullptr, *m_mobileSettingsBtn = nullptr, *m_mobileRailBackBtn = nullptr;
+    bool m_mobileLayout = false, m_mobileNotesVisible = false, m_mobileLibraryVisible = false;
+    QPointer<QWidget> m_documentFocus;
     PanelDock *m_dock = nullptr;
     QWidget *m_dockLine = nullptr;
     DockToggle *m_dockToggle = nullptr;

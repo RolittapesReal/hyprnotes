@@ -1,54 +1,51 @@
 # Hyprnotes: roadmap to 1.0
 
-Updated December 4, 2026. Version 0.7.0 is in development and has not been published. Scoped checks on development candidates have passed for several editing and smart-formatting workflows, and the local archive and private app/companion checks passed. System package transactions and full beta acceptance remain open. See [testing.md](testing.md) for evidence and limits.
+Updated December 8, 2026. The 0.8 UI/functionality acceptance scope is complete, and release preparation is underway. That closes the interface overhaul; package publication and the broader 1.0 support commitments remain separate. [Testing notes](testing.md) record the evidence and limits.
 
 ## What 1.0 should mean
 
-Hyprnotes should be dependable for everyday note capture, editing, search and recovery, with or without an assistant. Notes remain plain Markdown files. MCP gives an external assistant access to a selected library; built-in AI chat and hosting external clients inside Hyprnotes are outside this roadmap.
+Hyprnotes should be dependable for everyday capture, editing, search and recovery, with or without an assistant. Notes remain plain Markdown files. MCP gives an external assistant access to a selected library. Built-in AI chat, remote MCP hosting and running external clients inside Hyprnotes are outside this roadmap.
 
-## Release sequence
+## Milestones
 
-| Milestone | User-visible result | Status |
+| Milestone | Result | Current position |
 | --- | --- | --- |
-| 0.3.0: core experience | Consistent text scaling, compact Settings navigation, note details and clearer file renaming. | Scoped UI work completed; historical qualification limits remain in [testing.md](testing.md). |
-| 0.4.0: reliable notes and MCP reading | Improve save/reopen and recovery workflows; provide assistant search and read access. | Scoped functional acceptance completed. It does not establish broad sanitizer, performance or cross-machine qualification. |
-| 0.5.0: faster workflows and MCP editing | Improve capture, search and navigation; provide consent-gated assistant note edits. | Scoped functional work completed; public release and package claims are limited to the evidence in [testing.md](testing.md). |
-| 0.6.0: core reliability | Make first-run setup, save/recovery failures and upgrades clearer and safer. | Scoped functional checks completed. Native host Dark-hint behavior and a real old-process-to-new-package upgrade remain unverified. |
-| 0.7.0: everyday editing and beta | Add note-local Find/Replace and improve ordinary editing, activation and opt-in smart formatting. | In development. Specific automated and native checks passed; local archive and private compatibility checks passed; system package transactions, ordinary beta feedback and full acceptance remain open. |
-| 1.0: stable release | Provide a supported release with documented installation and a repeatable upgrade path. | Requires the checklist below and deliberate publication of the qualified package. |
+| 0.3: core experience | App-wide text scaling, compact Settings navigation, note details and clearer file renaming. | Scoped UI work completed. |
+| 0.4: MCP reading | Opt-in assistant search and reads, draft-aware results and revocation. | Scoped functional acceptance completed. |
+| 0.5: MCP editing and faster workflows | Separate editing consent, stale-write protection, operation status and search-error recovery. | Scoped functional work completed. |
+| 0.6: core reliability | Correctable setup errors, clearer recovery and save feedback, and preserved conflict copies. | Scoped functional checks completed. |
+| 0.7: everyday editing | Note-local Find/Replace, sticky-to-Organizer search and opt-in smart formatting with local preferences and fixed rules. | Source milestone completed; its recorded package/process checks keep their original limits. |
+| 0.8: consistent interface | Responsive Organizer, Settings and sticky editor; shared typography, menus, controls, custom colours and motion; explicit Apply/Discard. | Agreed UI/functionality acceptance complete. Release preparation remains separate. |
+| 1.0: supported release | Documented installation, a repeatable upgrade path and dependable daily use. | Requires the checks below and deliberate publication of the qualified package. |
 
-Bug fixes can ship between milestones. A new version or package rebuild is not needed for every daily commit.
+## Next work
 
-## 0.7: everyday editing and beta
+Use the 0.8 interface for ordinary note-taking and fix reproduced problems. Prioritize capture, Undo, save/reopen, recovery and awkward workflows found in daily use. Keep the UI acceptance decision closed unless a concrete regression affects it; another broad redesign is not the next milestone.
 
-Prioritize capture, editing, Undo, save/reopen and crash recovery in ordinary window sizes. Find/Replace searches the current note in Visual or Source mode; replacement is literal, and Replace all is a single undo step. Library search remains available separately. Regex, cross-note replacement and bulk rewriting are outside this milestone.
+Package installation, upgrade from a supported earlier version and removal need explicit preservation checks. Disposable old-process-to-new-process compatibility tests are useful evidence, but do not establish a pacman transaction. Collect feedback on different hardware and document which environments are supported before calling 1.0 ready.
 
-The beta also includes opt-in smart formatting. It is Off by default and only acts in Visual mode after a short pause. Basic, Personalized and Explore modes use bounded structural patterns, explicit feedback and fixed rules. The learning store holds numeric preference scores and flags, not note text. See [smart-formatting.md](smart-formatting.md) for the limits and controls.
-
-Scoped automated and native checks cover Find/Replace, editing, save/reopen and selected smart-formatting behavior, including feedback actions and preference persistence. The local package passed archive, app/companion and disposable-profile process compatibility checks. Full beta acceptance still requires ordinary-use feedback and system package transaction coverage. Accessibility and platform coverage limits are listed in [testing.md](testing.md).
-
-Before calling the beta ready, verify system installation/upgrade/removal and collect ordinary-use feedback on the checked build. The disposable old-process-to-new-process compatibility check has passed; it is separate from a pacman transaction. Fix reproduced blockers and retain limits that the checks do not cover. Do not call scoped candidate checks full release qualification.
+Bug fixes can ship between milestones. A daily commit does not require a new version or package release.
 
 ## Before 1.0
 
 - No known reproducible data-loss bug or broken core save/reopen workflow remains.
-- Undo, recovery and external-change handling have focused regression coverage for supported cases.
-- MCP access modes are enforced, stale edits cannot overwrite newer work, and write completion/retry behavior is tested.
-- Supported client versions, setup steps and unavailable-app behavior are documented.
-- Installation, upgrade from a supported prior version and removal preserve user notes and settings.
+- Undo, recovery and external-change handling have focused regressions for supported cases.
+- MCP permissions, stale-edit refusal and write completion/retry behavior are enforced and tested.
+- Supported clients, setup steps and unavailable-app behavior are documented.
+- Installation, upgrade and removal preserve notes and preferences.
 - Keyboard operation, large text and compact windows remain usable.
-- The appropriate release checks pass on the final source and package. Earlier failures remain visible; focused checks are not full qualification.
-- Release notes, screenshots, version assertions, package contents and signing instructions match the qualified release.
+- The appropriate checks pass on the final source and package; earlier failed or limited runs retain their original status.
+- Release notes, screenshots, versions, package contents and signing instructions describe the build being published.
 
-The old Part A performance and memory budgets are not automatic release gates. Investigate reproducible freezes, excessive resource use and leaks that affect daily use. A small local fuzz run does not establish complete fuzz qualification or universal platform support.
+The original Part A performance and memory budgets are not automatic release gates. Investigate reproducible freezes, excessive resource use and leaks that affect daily work. A small fuzz run does not establish complete fuzz qualification or universal platform support.
 
 ## Later ideas
 
-Keep existing plugins working. New plugin APIs, attachments, built-in AI chat, collaboration, custom sync, remote MCP hosting and additional desktop platforms are not 1.0 requirements. Delete, bulk rewrite and rename-with-link-updates also remain deferred until there is a demonstrated need and a reviewed design.
+Keep existing plugins working. Additional plugin APIs, attachments, built-in AI chat, collaboration, custom sync, remote MCP hosting and other desktop platforms are not 1.0 requirements. Delete, bulk rewrite and rename-with-link-updates remain deferred until there is a demonstrated need and a reviewed design.
 
 ## Technical references
 
 - [MCP architecture](https://modelcontextprotocol.io/docs/2026-07-28/learn/architecture): the host/client/server model.
 - [MCP transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports): stdio and Streamable HTTP.
 - [Official SDKs](https://modelcontextprotocol.io/docs/2026-07-28/sdk): supported implementations and maintenance tiers.
-- Current integration points: [library bridges](../src/app/plugin_bridges.h), [repository](../src/core/include/hn/core/note_repository.h), [launcher IPC](../src/platform/include/hn/platform/instance_transport.h).
+- In a source checkout, start with `src/app/plugin_bridges.h`, `src/core/include/hn/core/note_repository.h` and `src/platform/include/hn/platform/instance_transport.h` for the library and launcher integration points.

@@ -17,6 +17,7 @@
 #include <QTextBlock>
 #include <QTextDocumentFragment>
 #include <QTextList>
+#include <QTimer>
 #include <algorithm>
 
 namespace hn::editor {
@@ -24,6 +25,15 @@ namespace hn::editor {
 using MT = QTextBlockFormat::MarkerType;
 
 namespace {
+
+template <typename Edit>
+void followCaretAfterResize(Edit *edit, const QTextCursor &cursor) {
+    // Layout and word wrapping settle after the viewport resize event. Follow only
+    // the same focused caret; another focus/document/selection must keep its own view.
+    QTimer::singleShot(0, edit, [edit, cursor] {
+        if (edit->hasFocus() && edit->textCursor() == cursor) edit->ensureCursorVisible();
+    });
+}
 
 bool isCode(const QTextBlock &b) { return b.blockFormat().hasProperty(QTextFormat::BlockCodeFence); }
 bool isQuote(const QTextBlock &b) { return b.blockFormat().hasProperty(QTextFormat::BlockQuoteLevel); }
@@ -181,8 +191,11 @@ void VisualEdit::setStyleContext(const QString &body, const QString &mono, qreal
 
 void VisualEdit::resizeEvent(QResizeEvent *event)
 {
+    const auto cursor = textCursor();
+    const bool follow = hasFocus() && QRect(QPoint(), event->oldSize()).contains(cursorRect());
     QTextEdit::resizeEvent(event);
     if (afterViewportResize) afterViewportResize(event->size().height() < event->oldSize().height());
+    if (follow) followCaretAfterResize(this, cursor);
 }
 
 bool VisualEdit::event(QEvent *ev)
@@ -988,6 +1001,14 @@ SourceEdit::SourceEdit(EditRecorder *rec, QWidget *parent) : QPlainTextEdit(pare
     setFrameShape(QFrame::NoFrame);
     setContextMenuPolicy(Qt::CustomContextMenu);
     setLineWrapMode(QPlainTextEdit::WidgetWidth);
+}
+
+void SourceEdit::resizeEvent(QResizeEvent *event)
+{
+    const auto cursor = textCursor();
+    const bool follow = hasFocus() && QRect(QPoint(), event->oldSize()).contains(cursorRect());
+    QPlainTextEdit::resizeEvent(event);
+    if (follow) followCaretAfterResize(this, cursor);
 }
 
 void SourceEdit::cutRecorded()

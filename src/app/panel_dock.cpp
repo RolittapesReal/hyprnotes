@@ -251,7 +251,7 @@ void PanelView::keyPressEvent(QKeyEvent *e) {
 void PanelView::paintEvent(QPaintEvent *) {
     QPainter p(viewport());
     const auto &t = ui::theme();
-    p.fillRect(viewport()->rect(), t.bg);
+    p.fillRect(viewport()->rect(), hn::theme::surfaces(t).panel);
     const int off = verticalScrollBar()->value(), w = viewport()->width(), vh = viewport()->height();
     const int curRow = m_cur >= 0 && m_cur < m_act.size() ? m_act[m_cur] : -1;
     for (int i = 0; i < m_rows.size(); ++i) {
@@ -499,9 +499,10 @@ void PanelDock::paintEvent(QPaintEvent *) {
     QPainter p(this);
     const auto &t = ui::theme();
     const int header = headerHeight();
-    p.fillRect(rect(), t.bg);
-    p.fillRect(QRect(0, 0, width(), header), t.surface);
-    p.fillRect(QRect(0, header - 1, width(), 1), t.border);
+    const auto surfaces = hn::theme::surfaces(t);
+    p.fillRect(rect(), surfaces.panel);
+    p.fillRect(QRect(0, 0, width(), header), surfaces.control);
+    p.fillRect(QRect(0, header - 1, width(), 1), surfaces.quietBoundary);
     p.setPen(t.border);
     if (m_popup) {
         p.setBrush(Qt::NoBrush);

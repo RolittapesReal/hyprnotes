@@ -21,6 +21,15 @@ struct Theme {
     int borderWidth = 1;           // px hairline
 };
 
+// Semantic paint roles derived from a theme. Additive to the pinned Theme token contract.
+struct SurfacePalette {
+    QColor base, navigation, list, editor, panel, control, field, overlay, selected, active;
+    QColor hover, pressed, boundary, quietBoundary;
+};
+
+// Built-in themes use their coordinated palette; user themes derive roles from their own tokens.
+SurfacePalette surfaces(const Theme &theme);
+
 // name: a built-in ID (case-insensitive, empty aliases modernist) or a user theme file under themesDir().
 // dark: follow system scheme when std::nullopt callers pass QGuiApplication colorScheme result.
 Theme loadTheme(const QString &name, bool dark);
@@ -41,7 +50,7 @@ QIcon icon(const QString &name, const QColor &tint, int px = 16);
 // Additive: last loadTheme() failure ("" if the last load succeeded). On failure loadTheme returns the built-in base.
 QString lastThemeError();
 
-// Additive: bold, small, tracked uppercase label font (QSS cannot express letter-spacing/uppercase).
+// Additive: bold compact label font. Labels retain normal casing and spacing.
 QFont labelFont(const Theme &theme);
 
 // Scale a 14px-theme reference metric to the chosen text size. Layouts still measure fonts/content.

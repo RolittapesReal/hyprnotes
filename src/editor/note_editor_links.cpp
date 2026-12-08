@@ -15,6 +15,7 @@
 #include <QTextLayout>
 
 #include "completion_popup.h"
+#include "find_scroll.h"
 #include "hn/editor/note_editor.h"
 #include "md_io.h"
 #include "visual_edit.h"
@@ -396,12 +397,15 @@ bool NoteEditor::eventFilter(QObject *o, QEvent *e)
     if (inFindBar && (e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest)) {
         auto *scroll = m_findBar->findChild<QScrollArea *>(QStringLiteral("findScroll"));
         auto *controls = scroll ? scroll->widget() : nullptr;
-        if (e->type() == QEvent::Resize && (watched->objectName() == QStringLiteral("findScroll") || (scroll && watched == scroll->viewport())))
-            updateFindGridLayout();
+        if ((e->type() == QEvent::Resize && (watched->objectName() == QStringLiteral("findScroll") || (scroll && watched == scroll->viewport())))
+            || (e->type() == QEvent::LayoutRequest && watched == controls))
+            updateFindScrollArea();
         if (scroll && controls && (watched == scroll->viewport() || watched == controls))
             QTimer::singleShot(0, scroll, [scroll, controls] {
                 QWidget *focused = QApplication::focusWidget();
-                if (scroll->isVisible() && focused && controls->isAncestorOf(focused)) scroll->ensureWidgetVisible(focused, 0, 0);
+                if (scroll->isVisible() && focused && controls->isAncestorOf(focused)) {
+                    detail::ensureFindControlVisible(scroll, focused);
+                }
             });
     }
     if (e->type() == QEvent::KeyPress && m_findBar && m_findBar->isVisible() && (inFindBar || o == activeEdit())) {

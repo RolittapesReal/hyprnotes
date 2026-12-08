@@ -472,7 +472,7 @@ private slots:
         for (int i = 0; i < 12; ++i) items << CommandPalette::Item{QString::number(i), QString("Fixture command %1").arg(i), "Fixture", {}};
         auto *palette = CommandPalette::toggle(&host, items, [](const QString &) {});
         QVERIFY(palette);
-        QCOMPARE(accessibleName(palette->input()), QString("Search plugin commands"));
+        QCOMPARE(accessibleName(palette->input()), QString("Search commands"));
         QCOMPARE(accessibleName(palette), QString("Command palette"));
         for (int px : {8, 14, 18, 32}) {
             auto theme = hn::theme::loadTheme("modernist", false); theme.baseSize = px;

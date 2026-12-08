@@ -580,25 +580,40 @@ void AppController::migrateLegacyPrefs(bool haveConfig) {
 }
 
 void AppController::applySettings(const Settings &s0, const AppPrefs &p) {
+    applySettingsInternal(s0, p, false);
+}
+
+bool AppController::applySettingsChecked(const Settings &s, const AppPrefs &p) {
+    return applySettingsInternal(s, p, true);
+}
+
+bool AppController::applySettingsInternal(const Settings &s0, const AppPrefs &p, bool requirePersistence) {
     Settings s = s0;
     QString smartError;
     if (!validateSmartFormatting(s.smartFormatting, &smartError)) {
         emit errorOccurred(tr("Smart formatting: %1").arg(smartError));
-        return;
+        return false;
     }
     if (p.fontSize != m_settings.fontSize && s0.fontSize == m_settings.fontSize) s.fontSize = p.fontSize;   // legacy AppPrefs path
     const bool folderChanged = QDir::cleanPath(s.notesFolder) != m_repo->root();
     const bool configuredFolderChanged = QDir::cleanPath(s.notesFolder) != QDir::cleanPath(m_settings.notesFolder);
+    const Settings old = m_settings;
+    Settings toSave = s;
+    if (!m_opt.notesDir.isEmpty() && !configuredFolderChanged) toSave.notesFolder = m_savedFolder;   // preserve the saved folder for unrelated changes under HN_NOTES_DIR
+    if (requirePersistence && !m_config->save(toSave)) {
+        emit errorOccurred(tr("Could not write %1: settings were not applied.").arg(m_config->path()));
+        return false;
+    }
     if (configuredFolderChanged) revokeReadAccessForLibraryChange();
     if (folderChanged) m_opt.notesDir.clear();   // an explicit choice replaces the session override
     const bool organizerHidden = m_organizer && !m_organizer->isVisible();
-    const Settings old = m_settings;
     m_settings = s;
     const bool prefsChanged = s.fontSize != old.fontSize;
-    Settings toSave = s;
-    if (!m_opt.notesDir.isEmpty()) toSave.notesFolder = m_savedFolder;   // never persist the HN_NOTES_DIR override
-    else m_savedFolder = s.notesFolder;
-    if (!m_config->save(toSave)) emit errorOccurred(tr("Could not write %1: settings apply for this session only.").arg(m_config->path()));
+    if (m_opt.notesDir.isEmpty()) m_savedFolder = s.notesFolder;
+    const bool persisted = requirePersistence || m_config->save(toSave);
+    if (!persisted) {
+        emit errorOccurred(tr("Could not write %1: settings apply for this session only.").arg(m_config->path()));
+    }
     else if (m_legacyPending) { m_legacyPending = false; QFile::remove(QFileInfo(m_configPath).absolutePath() + "/app.json"); }
     if (m_tray && old.trayEnabled != s.trayEnabled) m_tray->setEnabled(s.trayEnabled, organizerHidden);
     if (old.colorScheme != s.colorScheme || old.theme != s.theme || old.reduceMotion != s.reduceMotion || prefsChanged) applyThemeNow();
@@ -612,6 +627,7 @@ void AppController::applySettings(const Settings &s0, const AppPrefs &p) {
         QString why;
         if (!setNotesFolder(s.notesFolder, &why)) emit errorOccurred(why);
     }
+    return true;
 }
 
 bool AppController::importThemeFile(const QString &path, QString *message) {
@@ -860,17 +876,45 @@ bool AppController::popIn(const QString &rel) {
     w->deleteLater();
     removeSessionEntry(rel);
     m_organizer->attachSession(s);
+    m_organizer->list()->viewport()->update();
     m_organizer->present(true);
     s->editor()->focusEditor();
     return true;
 }
 
+void AppController::closeStickyByUser(const QString &rel) {
+    // The Organizer only takes ownership when it is already on screen and not
+    // in a close/quit transition. A hidden tray window must stay hidden.
+    if (m_organizer && m_organizer->isVisible() && !m_organizerClosing && !m_quitting && !m_exiting) {
+        if (NoteSession *s = session(rel); s && stickyOf(rel)) {
+            // A previous close may still be waiting for its save. Invalidate
+            // that close continuation before transferring the same live editor.
+            m_closeAttempts.insert(rel, ++m_closeGeneration);
+            s->cancelClose();
+            popIn(rel);
+            return;
+        }
+    }
+    closeNote(rel);
+}
+
 void AppController::closeNote(const QString &rel, bool discard) {
     NoteSession *s = session(rel);
     if (!s) return;
+    const quint64 attempt = ++m_closeGeneration;
+    m_closeAttempts.insert(rel, attempt);
     if (discard) { s->discard(); release(rel); return; }
-    connect(s, &NoteSession::closeReady, this, [this, rel] { release(rel); }, Qt::SingleShotConnection);
-    connect(s, &NoteSession::closeRefused, this, [this, rel] { onCloseRefused(rel); }, Qt::SingleShotConnection);
+    QPointer<NoteSession> closingSession(s);
+    connect(s, &NoteSession::closeReady, this, [this, rel, attempt, closingSession] {
+        if (m_closeAttempts.value(rel) != attempt || !closingSession || session(rel) != closingSession) return;
+        m_closeAttempts.remove(rel);
+        release(rel);
+    }, Qt::SingleShotConnection);
+    connect(s, &NoteSession::closeRefused, this, [this, rel, attempt, closingSession] {
+        if (m_closeAttempts.value(rel) != attempt || !closingSession || session(rel) != closingSession) return;
+        m_closeAttempts.remove(rel);
+        onCloseRefused(rel);
+    }, Qt::SingleShotConnection);
     s->requestClose();
 }
 
@@ -889,6 +933,7 @@ void AppController::onCloseRefused(const QString &rel) {
 }
 
 void AppController::release(const QString &rel) {
+    m_closeAttempts.remove(rel);
     NoteSession *s = m_sessions.take(rel);
     if (!s) return;
     m_noteState.setView(rel, s->cursorPosition(), s->scrollValue());
@@ -986,7 +1031,13 @@ void AppController::maybeExit() {
 
 void AppController::showSettings(QWidget *parent, int tab) {
     static QPointer<SettingsDialog> open;
-    if (open) { if (tab >= 0) open->showTab(tab); open->raise(); open->activateWindow(); return; }
+    if (open) {
+        if (tab >= 0) open->showTab(tab);
+        if (!open->isVisible()) open->show();
+        open->raise();
+        open->activateWindow();
+        return;
+    }
     open = new SettingsDialog(this, parent);
     if (tab >= 0) open->showTab(tab);
     open->setAttribute(Qt::WA_DeleteOnClose);
@@ -1013,6 +1064,17 @@ QString AppController::newNote(const QString &folder, bool intoOrganizer) {
 
 void AppController::setNoteColor(const QString &rel, int idx) {
     m_noteState.setColor(rel, idx);
+    emit noteColorChanged(rel);
+}
+
+QColor AppController::noteColorValue(const QString &rel) const {
+    const QColor custom=m_noteState.customColor(rel);
+    return custom.isValid()?custom:ui::noteColor(m_noteState.color(rel));
+}
+
+void AppController::setNoteCustomColor(const QString &rel, const QColor &color) {
+    if (!color.isValid()) return;
+    m_noteState.setCustomColor(rel,color);
     emit noteColorChanged(rel);
 }
 
@@ -1146,8 +1208,9 @@ void AppController::populateNoteMenu(QMenu *menu, const QString &rel, bool withD
     connect(colorAct, &QAction::triggered, this, [this, rel] {
         const QPoint at = QCursor::pos();
         QTimer::singleShot(0, this, [this, rel, at] {   // after the menu has closed, so the popover keeps focus
-            auto *pop = new ui::SwatchPopover(noteColor(rel));
+            auto *pop = new ui::SwatchPopover(noteColor(rel), m_noteState.customColor(rel), m_noteState.customColors());
             connect(pop, &ui::SwatchPopover::picked, this, [this, rel](int i) { setNoteColor(rel, i); });
+            connect(pop, &ui::SwatchPopover::customPicked, this, [this, rel](const QColor &color) { setNoteCustomColor(rel, color); });
             pop->popup(at);
         });
     });
@@ -1224,11 +1287,11 @@ void AppController::showNoteContextMenu(const QString &rel, const QPoint &global
     const bool open = session(rel) != nullptr;
     const bool inWindow = stickyOf(rel) != nullptr;
     if (!inSticky) {
-        connect(menu.addAction(ui::icon("visual"), tr("Open in Organizer")), &QAction::triggered, this, [this, rel] { showOrganizer(true); openInOrganizer(rel); });
-        connect(menu.addAction(ui::icon("popout"), inWindow ? tr("Show sticky window") : tr("Open in sticky window")), &QAction::triggered, this, [this, rel] { openSticky(rel, true); });
+        connect(menu.addAction(ui::icon("organizer"), tr("Open in Organizer")), &QAction::triggered, this, [this, rel] { showOrganizer(true); openInOrganizer(rel); });
+        connect(menu.addAction(ui::icon("sticky"), inWindow ? tr("Show sticky window") : tr("Open in sticky window")), &QAction::triggered, this, [this, rel] { openSticky(rel, true); });
         menu.addSeparator();
     }
-    connect(menu.addAction(ui::icon("more"), tr("Rename…\tF2")), &QAction::triggered, this, [this, rel, parent] { promptRename(rel, parent); });
+    connect(menu.addAction(ui::icon("edit"), tr("Rename…\tF2")), &QAction::triggered, this, [this, rel, parent] { promptRename(rel, parent); });
     connect(menu.addAction(ui::icon("tag"), tr("Edit tags…")), &QAction::triggered, this, [this, rel, parent] { promptEditTags(rel, parent); });
     populateNoteMenu(&menu, rel, false);   // color, mode switch, mod commands, shortcuts
     menu.addSeparator();
@@ -1243,7 +1306,7 @@ void AppController::showNoteContextMenu(const QString &rel, const QPoint &global
     menu.addSeparator();
     if (inSticky) {
         connect(menu.addAction(ui::icon("popin"), tr("Move to Organizer")), &QAction::triggered, this, [this, rel] { popIn(rel); });
-        connect(menu.addAction(tr("Close note")), &QAction::triggered, this, [this, rel] { closeNote(rel); });
+        connect(menu.addAction(tr("Close note")), &QAction::triggered, this, [this, rel] { closeStickyByUser(rel); });
     } else if (open) {
         connect(menu.addAction(tr("Close note")), &QAction::triggered, this, [this, rel] { closeNote(rel); });
     }

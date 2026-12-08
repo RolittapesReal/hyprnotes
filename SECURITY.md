@@ -15,6 +15,7 @@ Security fixes are made for the latest release. Upgrade from an older release to
 - A plugin escaping the Lua sandbox, or using a permission it was not granted.
 - A way to get a plugin installed or enabled without the permission dialog.
 - A flaw in how the Browse tab downloads, verifies or installs plugins, or in the bootstrap installer's signature checks.
+- Bypassing assistant read/edit grants, or applying an append/update using a stale write revision.
 - Anything that reads, changes or deletes notes outside what the user asked for.
 
 ## What doesn't

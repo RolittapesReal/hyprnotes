@@ -1,4 +1,5 @@
 #include "app_test_util.h"
+#include "ui_polish_test_util.h"
 #include "settings_dialog.h"
 #include <QCheckBox>
 #include <QLabel>
@@ -14,9 +15,15 @@
 #include <QTextCursor>
 #include <QTabWidget>
 #include <QTabBar>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QTimer>
 #include <QPushButton>
 #include <QSet>
 #include <QFileInfo>
+#include <QFile>
+#include <QDir>
+#include <QLineEdit>
 #include <cstring>
 #include <QJsonDocument>
 #include <QtEndian>
@@ -71,17 +78,28 @@ private slots:
         dialog.activateWindow();
         QTRY_VERIFY(dialog.isActiveWindow());
         dialog.assistantsReadBox()->setChecked(true);
+        QVERIFY(!controller.readAccessStatus().accessEnabled);
+        QVERIFY(dialog.assistantsStatusLabel()->text().contains(QStringLiteral("pending"), Qt::CaseInsensitive));
+        dialog.showTab(0);
+        dialog.showTab(SettingsDialog::kAssistantsTab);
+        QVERIFY(dialog.assistantsReadBox()->isChecked());
+        QVERIFY(!controller.readAccessStatus().accessEnabled);
+        dialog.applyButton()->click();
         QVERIFY(controller.readAccessStatus().accessEnabled);
         QVERIFY(writeBox->isEnabled());
         writeBox->setFocus();
         QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget *>(writeBox));
         QTest::keyClick(writeBox, Qt::Key_Space);
         QVERIFY(writeBox->isChecked());
-        QVERIFY(dialog.assistantsStatusLabel()->text().contains(QStringLiteral("editing"), Qt::CaseInsensitive));
+        QVERIFY(dialog.assistantsStatusLabel()->text().contains(QStringLiteral("pending"), Qt::CaseInsensitive));
+        dialog.applyButton()->click();
+        QVERIFY(controller.writeAccessStatus().accessEnabled);
         QTest::keyClick(writeBox, Qt::Key_Space);
         QVERIFY(!writeBox->isChecked());
         QVERIFY(dialog.assistantsReadBox()->isChecked());
-        QVERIFY(dialog.assistantsStatusLabel()->text().contains(QStringLiteral("enabled"), Qt::CaseInsensitive));
+        QVERIFY(dialog.assistantsStatusLabel()->text().contains(QStringLiteral("pending"), Qt::CaseInsensitive));
+        dialog.applyButton()->click();
+        QVERIFY(!controller.writeAccessStatus().accessEnabled);
         QCOMPARE(controller.setReadAccessEnabled(false), ReadError::None);
         QTRY_VERIFY(!dialog.assistantsReadBox()->isChecked());
         QVERIFY(!writeBox->isEnabled());
@@ -110,8 +128,9 @@ private slots:
         AppController controller(options);
         SettingsDialog dialog(&controller);
         dialog.assistantsReadBox()->setChecked(true);
+        dialog.applyButton()->click();
 
-        QVERIFY(!dialog.assistantsReadBox()->isChecked());
+        QVERIFY(dialog.assistantsReadBox()->isChecked());
         QVERIFY(!controller.readAccessStatus().accessEnabled);
         QVERIFY(dialog.note().contains(QStringLiteral("Could not enable read access")));
         QVERIFY(dialog.note().contains(QStringLiteral("local service")));
@@ -133,6 +152,7 @@ private slots:
         const QPoint indicatorPoint(8, readBox->height() / 2);
         QTest::mouseClick(readBox, Qt::LeftButton, Qt::NoModifier, indicatorPoint);
         QVERIFY(readBox->isChecked());
+        dialog.applyButton()->click();
         QVERIFY(controller.readAccessStatus().accessEnabled);
         QVERIFY(QFileInfo::exists(options.readServiceDescriptor));
         QVERIFY(QFileInfo::exists(options.readServiceEndpoint));
@@ -158,6 +178,7 @@ private slots:
 
         QTest::mouseClick(readBox, Qt::LeftButton, Qt::NoModifier, indicatorPoint);
         QVERIFY(!readBox->isChecked());
+        dialog.applyButton()->click();
         QVERIFY(!controller.readAccessStatus().accessEnabled);
         QVERIFY(!QFileInfo::exists(options.readServiceDescriptor));
         QVERIFY(!QFileInfo::exists(options.readServiceEndpoint));
@@ -186,6 +207,7 @@ private slots:
         const QPoint indicatorPoint(8, readBox->height() / 2);
         QTest::mouseClick(readBox, Qt::LeftButton, Qt::NoModifier, indicatorPoint);
         QVERIFY(readBox->isChecked());
+        dialog.applyButton()->click();
         QVERIFY(controller.readAccessStatus().accessEnabled);
         const QJsonObject request{{QStringLiteral("version"), 1},
                                   {QStringLiteral("id"), QStringLiteral("backpressure-read")},
@@ -214,6 +236,7 @@ private slots:
 
         QTest::mouseClick(readBox, Qt::LeftButton, Qt::NoModifier, indicatorPoint);
         QVERIFY(!readBox->isChecked());
+        dialog.applyButton()->click();
         QVERIFY(!controller.readAccessStatus().accessEnabled);
         QVERIFY(!QFileInfo::exists(options.readServiceDescriptor));
         QVERIFY(!QFileInfo::exists(options.readServiceEndpoint));
@@ -228,6 +251,97 @@ private slots:
         QLocalSocket fresh;
         fresh.connectToServer(options.readServiceEndpoint);
         QVERIFY(!fresh.waitForConnected(100));
+    }
+
+    void libraryChangeDoesNotReuseStagedReadGrant() {
+        Lib lib;
+        const QString nextLibrary = lib.dir.filePath(QStringLiteral("second-library"));
+        QVERIFY(QDir().mkpath(nextLibrary));
+        AppController controller(lib.opts());
+        SettingsDialog dialog(&controller);
+        dialog.showTab(SettingsDialog::kAssistantsTab);
+        dialog.assistantsReadBox()->setChecked(true);
+        dialog.folderEdit()->setText(nextLibrary);
+        QVERIFY(dialog.applyButton()->isEnabled());
+
+        dialog.applyButton()->click();
+
+        QCOMPARE(controller.notesRoot(), QDir::cleanPath(nextLibrary));
+        QVERIFY(!controller.readAccessStatus().accessEnabled);
+        QVERIFY(!dialog.assistantsReadBox()->isChecked());
+    }
+
+    void externalWriteRevocationIsNotReappliedWithUnrelatedSettings() {
+        Lib lib;
+        AppController controller(lib.opts());
+        QCOMPARE(controller.setReadAccessEnabled(true), ReadError::None);
+        QCOMPARE(controller.setWriteAccessEnabled(true), ReadError::None);
+        SettingsDialog dialog(&controller);
+        dialog.motionBox()->setChecked(!controller.settings().reduceMotion);
+
+        QCOMPARE(controller.setWriteAccessEnabled(false), ReadError::None);
+        QVERIFY(!controller.writeAccessStatus().accessEnabled);
+        dialog.applyButton()->click();
+
+        QVERIFY(!controller.writeAccessStatus().accessEnabled);
+        QVERIFY(!dialog.findChild<QCheckBox *>(QStringLiteral("hnAssistantsWriteAccess"))->isChecked());
+    }
+
+    void explicitAccessRevocationSurvivesSettingsPersistenceFailure() {
+        Lib lib;
+        const QString blocker = lib.dir.filePath(QStringLiteral("config-parent-is-a-file"));
+        { QFile file(blocker); QVERIFY(file.open(QIODevice::WriteOnly)); QVERIFY(file.write("blocker") > 0); }
+        auto options = lib.opts();
+        options.configPath = blocker + QStringLiteral("/config.json");
+        AppController controller(options);
+        QCOMPARE(controller.setReadAccessEnabled(true), ReadError::None);
+        QCOMPARE(controller.setWriteAccessEnabled(true), ReadError::None);
+        SettingsDialog dialog(&controller);
+        dialog.assistantsReadBox()->setChecked(false);
+        dialog.motionBox()->setChecked(!controller.settings().reduceMotion);
+
+        dialog.applyButton()->click();
+
+        QVERIFY(!controller.readAccessStatus().accessEnabled);
+        QVERIFY(!controller.writeAccessStatus().accessEnabled);
+        QVERIFY(dialog.applyButton()->isEnabled());
+        dialog.discardButton()->click();
+        QVERIFY(!controller.readAccessStatus().accessEnabled);
+        QVERIFY(!controller.writeAccessStatus().accessEnabled);
+    }
+
+    void discardClearsFailedPermissionRetryWithoutRestoringRevocation() {
+        Lib lib;
+        AppController controller(lib.opts());
+        QCOMPARE(controller.setReadAccessEnabled(true), ReadError::None);
+        QCOMPARE(controller.setWriteAccessEnabled(true), ReadError::None);
+        const QString readGrant = lib.state + QStringLiteral("/mcp-read-grant.json");
+        QVERIFY(QFile::remove(readGrant));
+        QVERIFY(QDir().mkpath(readGrant)); // Existing non-file blocks atomic persistence.
+        SettingsDialog dialog(&controller);
+        dialog.showTab(SettingsDialog::kAssistantsTab);
+        dialog.assistantsReadBox()->setChecked(false);
+        dialog.applyButton()->click();
+        QVERIFY(!controller.readAccessStatus().accessEnabled);
+        QVERIFY(!controller.writeAccessStatus().accessEnabled);
+        QVERIFY(dialog.applyButton()->isEnabled()); // Retry remains pending after runtime revocation.
+        dialog.show();
+        QTimer::singleShot(0, &dialog, [&dialog] {
+            auto *prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            QVERIFY(prompt);
+            QAbstractButton *discard = nullptr;
+            for (auto *button : prompt->buttons())
+                if (button->text() == QStringLiteral("Discard")) discard = button;
+            QVERIFY(discard);
+            discard->click();
+        });
+        dialog.close(); // The dirty-close Discard path must clear retry dirtiness and finish.
+        QTRY_VERIFY(!dialog.isVisible());
+        QVERIFY(!dialog.applyButton()->isEnabled());
+        QVERIFY(!dialog.discardButton()->isEnabled());
+        QVERIFY(!controller.readAccessStatus().accessEnabled);
+        QVERIFY(!controller.writeAccessStatus().accessEnabled);
+        QVERIFY(dialog.note().contains(QStringLiteral("may be restored")));
     }
 
     void assistantsPageWrapsAtLargeTextSize() {
@@ -282,13 +396,16 @@ private slots:
         };
 
         dialog.fontSpin()->setValue(14);
+        dialog.applyButton()->click();
         QTRY_VERIFY(config->font().pixelSize() == 14 && instructions->font().pixelSize() == 14);
         verifyReadable();
         dialog.fontSpin()->setValue(32);
+        dialog.applyButton()->click();
         QTRY_VERIFY(config->font().pixelSize() == 32 && instructions->font().pixelSize() == 32);
         verifyReadable();
 
         dialog.fontSpin()->setValue(14);
+        dialog.applyButton()->click();
         QTRY_VERIFY(config->font().pixelSize() == 14 && instructions->font().pixelSize() == 14);
         dialog.resize(840, 720);
         QTRY_VERIFY(!dialog.findChild<QComboBox *>(QStringLiteral("hnSettingsPageSelector"))->isVisible());
@@ -298,9 +415,11 @@ private slots:
         verifyReadable();
 
         dialog.fontSpin()->setValue(32);
+        dialog.applyButton()->click();
         QTRY_VERIFY(config->font().pixelSize() == 32 && instructions->font().pixelSize() == 32);
         verifyReadable();
         dialog.fontSpin()->setValue(14);
+        dialog.applyButton()->click();
         QTRY_VERIFY(config->font().pixelSize() == 14 && instructions->font().pixelSize() == 14);
         verifyReadable();
     }
@@ -380,8 +499,15 @@ private slots:
         QTRY_VERIFY(page->viewport()->rect().intersects(rectInParent(config, page->viewport())));
         page->verticalScrollBar()->setValue(config->mapTo(page->widget(), QPoint()).y());
         QTRY_VERIFY2(page->viewport()->rect().contains(rectInParent(config, page->viewport())),
-            qPrintable(QString("configuration editor could not be fully scrolled into viewport: viewport %1x%2")
-                .arg(page->viewport()->width()).arg(page->viewport()->height())));
+            qPrintable(QString("configuration editor not fully visible: viewport=%1x%2 page=%3x%4 config=%5,%6 %7x%8 scroll=%9/%10 dialog=%11x%12 footer=%13x%14")
+                .arg(page->viewport()->width()).arg(page->viewport()->height())
+                .arg(page->widget()->width()).arg(page->widget()->height())
+                .arg(rectInParent(config, page->viewport()).x()).arg(rectInParent(config, page->viewport()).y())
+                .arg(config->width()).arg(config->height())
+                .arg(page->verticalScrollBar()->value()).arg(page->verticalScrollBar()->maximum())
+                .arg(dialog.width()).arg(dialog.height())
+                .arg(dialog.findChild<QWidget *>(QStringLiteral("hnSettingsFooterRow"))->width())
+                .arg(dialog.findChild<QWidget *>(QStringLiteral("hnSettingsFooterRow"))->height())));
         config->selectAll();
         QTest::keyClick(config, Qt::Key_C, Qt::ControlModifier);
         QCOMPARE(QApplication::clipboard()->text(), config->toPlainText());
@@ -413,34 +539,38 @@ private slots:
 
     void compactFocusCycleUsesVisibleSelectorAcrossSizeTransitions() {
         Lib lib;
+#ifdef HN_QPA_SCREEN_TEST_API
+        IsolatedScreenGeometry screen;
+#endif
         AppController controller(lib.opts());
         SettingsDialog dialog(&controller);
         auto *selector = dialog.findChild<QComboBox *>(QStringLiteral("hnSettingsPageSelector"));
+        auto *navigation = dialog.findChild<QListWidget *>(QStringLiteral("hnSettingsNavigation"));
         auto *tabBar = dialog.tabs()->tabBar();
         auto *close = dialog.findChild<QPushButton *>(QStringLiteral("hnSettingsClose"));
-        QVERIFY(selector && tabBar && close);
+        QVERIFY(selector && navigation && tabBar && close);
 
-        dialog.resize(840, 720);
+        dialog.resize(1000, 760);
         dialog.show();
-        QTRY_VERIFY(tabBar->isVisible());
+        QTRY_VERIFY(navigation->isVisible());
         QVERIFY(!selector->isVisible());
-        QCOMPARE(dialog.tabs()->focusProxy(), tabBar);
-        QVERIFY(tabBar->focusPolicy() != Qt::NoFocus);
-        tabBar->setFocus();
-        QTRY_VERIFY(tabBar->hasFocus());
+        QVERIFY(!tabBar->isVisible());
+        QCOMPARE(tabBar->focusPolicy(), Qt::NoFocus);
+        QVERIFY(dialog.tabs()->focusProxy() == nullptr);
+        navigation->setFocus();
+        QTRY_VERIFY(navigation->hasFocus());
 
         dialog.resize(520, 460);
         QTRY_VERIFY(selector->isVisible());
-        QTRY_VERIFY(!tabBar->isVisible());
+        QTRY_VERIFY(!navigation->isVisible());
         QTRY_VERIFY(selector->hasFocus());
-        QVERIFY2(dialog.tabs()->focusProxy() != tabBar,
-            "compact mode must not keep the hidden tab bar as QTabWidget focus proxy");
+        QVERIFY(!tabBar->isVisible());
         QCOMPARE(tabBar->focusPolicy(), Qt::NoFocus);
 
-        const auto traverseFromClose = [&](Qt::Key key) {
+        const auto traverseFromClose = [&](Qt::Key key, QWidget *expectedNavigation) {
             close->setFocus();
             QTRY_VERIFY(close->hasFocus());
-            bool selectorReached = false;
+            bool expectedNavigationReached = false;
             bool wrapped = false;
             for (int step = 0; step < 32; ++step) {
                 QWidget *current = QApplication::focusWidget();
@@ -453,37 +583,39 @@ private slots:
                 QVERIFY(next);
                 QVERIFY2(next->isVisible(), qPrintable(QStringLiteral("hidden widget received focus: %1")
                     .arg(next->objectName().isEmpty() ? next->metaObject()->className() : next->objectName())));
-                selectorReached = selectorReached || next == selector;
+                QVERIFY(next != tabBar);
+                expectedNavigationReached = expectedNavigationReached || next == expectedNavigation;
                 if (next == close) {
                     wrapped = true;
                     break;
                 }
             }
             QVERIFY(wrapped);
-            QVERIFY(selectorReached);
+            QVERIFY(expectedNavigationReached);
         };
 
-        traverseFromClose(Qt::Key_Tab);
-        traverseFromClose(Qt::Key_Backtab);
+        traverseFromClose(Qt::Key_Tab, selector);
+        traverseFromClose(Qt::Key_Backtab, selector);
 
         selector->setFocus();
         QTRY_VERIFY(selector->hasFocus());
-        dialog.resize(840, 720);
-        QTRY_VERIFY(tabBar->isVisible());
+        dialog.resize(1000, 760);
+        QTRY_VERIFY(navigation->isVisible());
         QTRY_VERIFY(!selector->isVisible());
-        QTRY_VERIFY(tabBar->hasFocus());
-        QCOMPARE(dialog.tabs()->focusProxy(), tabBar);
-        QVERIFY(tabBar->focusPolicy() != Qt::NoFocus);
-        tabBar->setFocus();
-        QTRY_VERIFY(tabBar->hasFocus());
+        QTRY_VERIFY(navigation->hasFocus());
+        QVERIFY(!tabBar->isVisible());
+        QVERIFY(dialog.tabs()->focusProxy() == nullptr);
+        QCOMPARE(tabBar->focusPolicy(), Qt::NoFocus);
+        traverseFromClose(Qt::Key_Tab, navigation);
+        traverseFromClose(Qt::Key_Backtab, navigation);
+        navigation->setFocus();
+        QTRY_VERIFY(navigation->hasFocus());
         dialog.resize(520, 460);
         QTRY_VERIFY(selector->isVisible());
-        QTRY_VERIFY(!tabBar->isVisible());
+        QTRY_VERIFY(!navigation->isVisible());
         QTRY_VERIFY(selector->hasFocus());
-        QVERIFY(dialog.tabs()->focusProxy() != tabBar);
-        QCOMPARE(tabBar->focusPolicy(), Qt::NoFocus);
-        traverseFromClose(Qt::Key_Tab);
-        traverseFromClose(Qt::Key_Backtab);
+        traverseFromClose(Qt::Key_Tab, selector);
+        traverseFromClose(Qt::Key_Backtab, selector);
     }
 };
 

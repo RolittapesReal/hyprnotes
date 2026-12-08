@@ -1,6 +1,6 @@
 # Smart formatting
 
-Smart formatting is an opt-in feature in 0.7 development builds. Version 0.7.0 has not been published, and not every earlier development build contains it. Enable it in **Settings → Notes**. It is Off by default, works in Visual mode after about two seconds without typing, and leaves Source mode literal.
+Smart formatting is opt-in and available from 0.7. Enable it in **Settings → Notes**. From 0.8, mode and fixed-rule changes stay pending until **Apply**; **Discard** cancels those edits. See [Settings](settings.md). It is Off by default, works in Visual mode after about two seconds without typing, and leaves Source mode literal.
 
 Start with this example, typing each line rather than pasting:
 
@@ -27,7 +27,7 @@ You can continue typing before deciding. Feedback Undo preserves later text and 
 | Personalized | Uses the same structural patterns, with preferences from Keep, feedback Undo and explicit manual formatting. |
 | Explore | Usually follows Personalized, but once per four eligible opportunities in an editor session can try an unfamiliar compatible style. |
 
-Personalized and Explore share preferences. Ignoring or dismissing a hint is neutral. Switching to Basic stops learning immediately, including feedback on an earlier change. A change made in Basic never becomes a training example just because you later switch modes.
+Personalized and Explore share preferences. Ignoring or dismissing a hint is neutral. Once applied, switching to Basic stops learning, including feedback on an earlier change. A change made in Basic never becomes a training example just because you later switch modes.
 
 ## Patterns it recognizes
 
@@ -58,6 +58,6 @@ The learning store contains 78 bounded numeric preference scores, 78 seen-style 
 
 Temporary passage text and formatting anchors in memory let feedback Undo check that it is safe; these are separate from learned preferences and are not a second note archive. Normal note saving and editor recovery still follow the app’s existing behavior.
 
-**Reset learned preferences** clears scores and seen-style history while keeping your mode and fixed rules. Feedback from before a reset cannot repopulate the cleared preferences. Turning the feature Off stops it but retains preferences for later use.
+**Reset learned preferences** clears scores and seen-style history immediately while keeping your mode and fixed rules. This is a separate clearing action; Discard cannot restore the cleared learning. Feedback from before a reset cannot repopulate the cleared preferences. Turning the feature Off stops it but retains preferences for later use.
 
-For checked workflows and remaining accessibility and platform limits, see [testing.md](testing.md). Smart formatting remains part of the 0.7 beta; try it in a disposable note before enabling it for daily work.
+For checked workflows and remaining accessibility and platform limits, see [testing.md](testing.md). Try smart formatting in a disposable note before enabling it for daily work.

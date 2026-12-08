@@ -229,6 +229,7 @@ private:
     QStackedLayout *m_stack;
     QWidget *m_findBar = nullptr;
     bool m_findCompactLayout = false;
+    bool m_findLayoutBusy = false;
     int m_findWideMinimumWidth = 0;
     QLineEdit *m_findQuery = nullptr, *m_findReplacement = nullptr;
     QCheckBox *m_findMatchCase = nullptr;
